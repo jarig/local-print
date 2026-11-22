@@ -767,6 +767,20 @@ def test_the_chosen_style_is_sent(page):
     assert 'name="style"\r\n\r\nline-art\r\n' in sent[0].post_data
 
 
+def test_choosing_the_comic_style_asks_for_a_story(page):
+    open_generator(page)
+    expect(page.locator("#prompt-label")).to_have_text("Describe the image")
+
+    page.select_option("#generate-style", "comic")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the story")
+    assert "loses his red scarf" in page.locator("#prompt").get_attribute(
+        "placeholder"
+    )
+
+    page.select_option("#generate-style", "line-art")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the image")
+
+
 def test_the_generated_image_is_what_gets_printed(page):
     fake_generate(page)
     open_generator(page)

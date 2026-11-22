@@ -315,6 +315,7 @@ Describe only *what* is in the picture; the preset adds instructions for
 | --- | --- |
 | No style | Nothing — the description is sent as typed |
 | Line art (for colouring) | Black outlines on a pure white background, closed shapes with room to colour in, no shading, grey or filled areas — a printable colouring page |
+| Comic (line art) | A comic page of 3–6 panels telling the story you describe, with the same characters throughout, speech bubbles and short captions in the story's language — all in colouring-page line art |
 | Photo | A realistic photograph |
 | Watercolour | A watercolour painting on textured paper |
 | Cartoon | A bright cartoon with flat colours |

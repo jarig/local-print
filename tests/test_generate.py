@@ -1,6 +1,7 @@
 """Generating an image from a description through OpenAI."""
 import json
 import os
+import re
 
 import pytest
 
@@ -140,7 +141,24 @@ def test_every_style_is_offered_in_the_form(client, api_key):
     body = client.get("/").get_data(as_text=True)
     assert 'id="generate-style"' in body
     for key, label, _ in app_module.STYLE_PRESETS:
-        assert f'<option value="{key}">{label}</option>' in body
+        assert re.search(rf'<option value="{key}"[^>]*>{re.escape(label)}</option>', body)
+
+
+def test_a_comic_is_told_as_a_story_in_line_art(client, api_key, openai):
+    post_prompt(client, prompt="A fox loses his scarf", style="comic")
+
+    sent = sent_json(openai)["prompt"]
+    assert sent.endswith("Story: A fox loses his scarf")
+    for requirement in ("between 3 and 6 panels", "speech bubbles",
+                        "black-and-white line art", "pure white background"):
+        assert requirement in sent
+    assert sent_json(openai)["quality"] == "low"
+
+
+def test_only_the_comic_asks_for_a_story(client, api_key):
+    body = client.get("/").get_data(as_text=True)
+    assert '<option value="comic" data-story>' in body
+    assert body.count("data-story") == 1
 
 
 @pytest.mark.parametrize(

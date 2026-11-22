@@ -115,13 +115,13 @@
                 Generate from text
             </button>
             <div class="generate-panel" id="generate-panel" hidden>
-                <label for="prompt">Describe the image</label>
+                <label for="prompt" id="prompt-label">Describe the image</label>
                 <textarea id="prompt" rows="4" maxlength="{{ max_prompt_length }}"
                           placeholder="e.g. A fox sitting in a snowy birch forest"></textarea>
                 <label for="generate-style">Style</label>
                 <select id="generate-style">
                     {% for key, label, _instructions in style_presets %}
-                    <option value="{{ key }}">{{ label }}</option>
+                    <option value="{{ key }}"{{ ' data-story' if key in story_styles }}>{{ label }}</option>
                     {% endfor %}
                 </select>
                 <div class="chips" role="radiogroup" aria-label="Orientation">

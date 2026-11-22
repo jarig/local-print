@@ -56,6 +56,7 @@
     var promptInput = document.getElementById("prompt");
     var promptError = document.getElementById("prompt-error");
     var styleSelect = document.getElementById("generate-style");
+    var promptLabel = document.getElementById("prompt-label");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
     var imageViewImg = document.getElementById("image-view-img");
@@ -1092,6 +1093,17 @@
 
         promptInput.addEventListener("input", function () {
             promptError.hidden = true;
+        });
+
+        // A comic is told rather than pictured, so ask for the story.
+        var imagePlaceholder = promptInput.placeholder;
+        styleSelect.addEventListener("change", function () {
+            var story = styleSelect.selectedOptions[0].hasAttribute("data-story");
+            promptLabel.textContent = story ? "Describe the story" : "Describe the image";
+            promptInput.placeholder = story
+                ? "e.g. A little fox loses his red scarf in the snow, " +
+                    "and his friends the owl and the hare help him find it"
+                : imagePlaceholder;
         });
     }
 

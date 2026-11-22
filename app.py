@@ -112,6 +112,7 @@ def respond(message, status=200, ok=False):
         ai_enabled=openai_images.enabled(),
         max_prompt_length=MAX_PROMPT_LENGTH,
         style_presets=STYLE_PRESETS,
+        story_styles=STORY_STYLES,
     ), status
 
 
@@ -364,6 +365,23 @@ STYLE_PRESETS = (
         "crayons. No text, no border and no frame.",
     ),
     (
+        "comic",
+        "Comic (line art)",
+        "A comic page in black-and-white line art, made to be printed and "
+        "coloured in by hand. Divide the page into between 3 and 6 panels, "
+        "whichever number suits the story best, arranged in a tidy grid with "
+        "bold black panel borders and white gutters, read left to right, top "
+        "to bottom. Tell the story below from beginning to end across the "
+        "panels, with the same characters drawn consistently in every panel. "
+        "Give the characters short dialogue in speech bubbles, and add brief "
+        "caption boxes where they help. Keep every line of text short, "
+        "correctly spelled and clearly hand-lettered, in the same language "
+        "as the story. Clean black outlines of even weight on a pure white "
+        "background; strictly no colour, no grey, no shading, no hatching "
+        "and no filled black areas, with open space inside shapes for "
+        "colouring.",
+    ),
+    (
         "photo",
         "Photo",
         "A realistic, natural-looking photograph with true-to-life colours, "
@@ -384,13 +402,17 @@ STYLE_PRESETS = (
 )
 STYLE_INSTRUCTIONS = {key: text for key, _label, text in STYLE_PRESETS}
 
+# For a comic the description is the plot rather than a scene.
+STORY_STYLES = {"comic"}
+
 
 def compose_prompt(description, style):
     """The description as typed, framed by the chosen style's instructions."""
     instructions = STYLE_INSTRUCTIONS[style]
     if not instructions:
         return description
-    return f"{instructions}\n\nSubject: {description}"
+    heading = "Story" if style in STORY_STYLES else "Subject"
+    return f"{instructions}\n\n{heading}: {description}"
 
 
 @app.route("/generate", methods=["POST"])
