@@ -478,6 +478,30 @@ h1 {
     margin: 0;
 }
 
+.generate-detail {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.generate-detail > label:first-child {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.generate-detail .hint {
+    display: block;
+    margin: 2px 0 0;
+    font-weight: 400;
+}
+
+.generate-detail .switch {
+    flex: none;
+    padding-top: 0;
+    height: auto;
+}
+
 /* Large preview of the chosen image */
 
 .image-view {

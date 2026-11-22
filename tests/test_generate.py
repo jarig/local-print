@@ -115,6 +115,22 @@ def test_generate_route_can_draw_landscape(client, api_key, openai):
     assert sent_json(openai)["size"] == "1440x1024"
 
 
+def test_the_default_model_is_used_unless_detailed(client, api_key, openai):
+    post_prompt(client)
+    post_prompt(client, detailed="0")
+    models = [json.loads(call["request"].data)["model"] for call in openai["calls"]]
+    assert models == ["gpt-image-2", "gpt-image-2"]
+
+
+def test_detailed_switches_to_the_detailed_model(client, api_key, openai):
+    post_prompt(client, detailed="1")
+    sent = sent_json(openai)
+    assert sent["model"] == "gpt-image-2.5-sunburst"
+    # Only the model changes; the cost-saving settings stay.
+    assert sent["quality"] == "low"
+    assert sent["size"] == "1024x1440"
+
+
 def test_generate_route_trims_the_prompt(client, api_key, openai):
     post_prompt(client, prompt="  A cat \n")
     assert sent_json(openai)["prompt"] == "A cat"

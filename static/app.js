@@ -57,6 +57,7 @@
     var promptError = document.getElementById("prompt-error");
     var styleSelect = document.getElementById("generate-style");
     var promptLabel = document.getElementById("prompt-label");
+    var detailedToggle = document.getElementById("generate-detailed");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
     var imageViewImg = document.getElementById("image-view-img");
@@ -904,6 +905,7 @@
         data.append("prompt", prompt);
         data.append("orientation", chosenOrientation());
         data.append("style", styleSelect.value);
+        data.append("detailed", detailedToggle.checked ? "1" : "0");
 
         var request = new XMLHttpRequest();
         generateRequest = request;

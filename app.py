@@ -344,6 +344,10 @@ GENERATE_SIZES = {
 # at 1024x1440) and is barely distinguishable on paper.
 GENERATE_QUALITY = "low"
 
+# The "Detailed" toggle swaps in this model: richer fur, foliage and texture
+# for the same ~153 output tokens, at the same price per token.
+DETAILED_MODEL = "gpt-image-2.5-sunburst"
+
 # The model accepts far more, but a description longer than this is almost
 # certainly a paste gone wrong.
 MAX_PROMPT_LENGTH = 4000
@@ -440,9 +444,15 @@ def generate_image():
     if style not in STYLE_INSTRUCTIONS:
         return jsonify(ok=False, message="Unknown style."), 400
 
+    # Anything but an explicit "on" keeps the default model.
+    detailed = request.form.get("detailed") == "1"
+
     try:
         result = openai_images.generate(
-            compose_prompt(prompt, style), size, quality=GENERATE_QUALITY
+            compose_prompt(prompt, style),
+            size,
+            quality=GENERATE_QUALITY,
+            model=DETAILED_MODEL if detailed else None,
         )
     except openai_images.OpenAIError as error:
         return jsonify(ok=False, message=str(error)), 502

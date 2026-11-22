@@ -323,6 +323,11 @@ Describe only *what* is in the picture; the preset adds instructions for
 The presets live in `STYLE_PRESETS` in `app.py`. The browser only sends the
 preset's key, so the instructions are always the ones defined there.
 
+The **Detailed** switch (off by default) draws with `gpt-image-2.5-sunburst`
+instead of the default `gpt-image-2`: richer fur, foliage and texture at the
+same size, quality and price — about the same number of tokens in testing.
+The model is set by `DETAILED_MODEL` in `app.py`.
+
 The image is drawn in A4's proportions at 1024×1440 with OpenAI's `low`
 quality, which keeps each image to roughly 150 output tokens — about half a
 cent — and takes 10–20 seconds. Print is disabled meanwhile. That is about

@@ -767,6 +767,23 @@ def test_the_chosen_style_is_sent(page):
     assert 'name="style"\r\n\r\nline-art\r\n' in sent[0].post_data
 
 
+def test_detailed_is_off_by_default_and_sent_when_on(page):
+    sent = fake_generate(page)
+    open_generator(page)
+    expect(page.locator("#generate-detailed")).not_to_be_checked()
+    page.fill("#prompt", "A cat")
+
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    page.click(".generate-detail .switch")
+    expect(page.locator("#generate-detailed")).to_be_checked()
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+
+    assert 'name="detailed"\r\n\r\n0\r\n' in sent[0].post_data
+    assert 'name="detailed"\r\n\r\n1\r\n' in sent[1].post_data
+
+
 def test_choosing_the_comic_style_asks_for_a_story(page):
     open_generator(page)
     expect(page.locator("#prompt-label")).to_have_text("Describe the image")
