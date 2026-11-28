@@ -14,9 +14,14 @@ import urllib.request
 import config
 
 IMAGES_URL = "https://openrouter.ai/api/v1/images"
+KEY_URL = "https://openrouter.ai/api/v1/key"
+CREDITS_URL = "https://openrouter.ai/api/v1/credits"
 
 # Large images routinely take a minute or more.
 TIMEOUT_SECONDS = 300
+
+# A balance is a nicety; never hold the page up waiting for one.
+BALANCE_TIMEOUT_SECONDS = 10
 
 CONTENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
@@ -30,6 +35,44 @@ class ImageAPIError(Exception):
 
 def enabled():
     return bool(config.OPENROUTER_API_KEY)
+
+
+def _get_data(url, api_key):
+    request = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {api_key}"}
+    )
+    with urllib.request.urlopen(
+        request, timeout=BALANCE_TIMEOUT_SECONDS
+    ) as reply:
+        return json.loads(reply.read().decode("utf-8"))["data"]
+
+
+def balance(api_key=None):
+    """Dollars left to spend, or None if OpenRouter cannot say.
+
+    Requests stop when either the account runs out of credit or this key
+    reaches its own spending limit, so the lower of the two is what is
+    really left. Never raises.
+    """
+    api_key = api_key or config.OPENROUTER_API_KEY
+    if not api_key:
+        return None
+
+    left = []
+    try:
+        credits = _get_data(CREDITS_URL, api_key)
+        left.append(float(credits["total_credits"]) - float(credits["total_usage"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        # A key without a limit reports null here.
+        remaining = _get_data(KEY_URL, api_key).get("limit_remaining")
+        if remaining is not None:
+            left.append(float(remaining))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+
+    return max(0.0, min(left)) if left else None
 
 
 def _api_error(error):

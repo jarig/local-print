@@ -146,6 +146,7 @@
                 </select>
                 <p class="inline-error" id="prompt-error" hidden></p>
                 <button type="button" class="ai-btn" id="generate-btn">Generate</button>
+                <p class="hint ai-balance" id="ai-balance" hidden></p>
             </div>
         </div>
         {% endif %}
@@ -242,6 +243,7 @@
         upscaleUrl: "{{ url_for('upscale_image') }}",
         upscalePlanUrl: "{{ url_for('upscale_plan') }}",
         generateUrl: "{{ url_for('generate_image') }}",
+        balanceUrl: "{{ url_for('ai_balance') }}",
         maxUploadMb: {{ max_upload_mb }}
     };
 </script>

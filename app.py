@@ -563,6 +563,19 @@ def generate_image():
     return image_response(result, media_type, "X-Generated")
 
 
+@app.route("/balance")
+def ai_balance():
+    """What is left to spend on AI images, for the panel to show."""
+    if not openrouter_images.enabled():
+        return jsonify(ok=False, message="AI images are not configured."), 404
+
+    left = openrouter_images.balance()
+    if left is None:
+        # Not an error worth surfacing: the panel simply shows no balance.
+        return jsonify(ok=False, message="Balance unavailable.")
+    return jsonify(ok=True, remaining=round(left, 2))
+
+
 @app.errorhandler(413)
 def too_large(_error):
     return respond(

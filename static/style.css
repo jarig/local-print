@@ -491,6 +491,24 @@ h1 {
     margin: 0;
 }
 
+.ai-balance {
+    margin: 0;
+    text-align: center;
+}
+
+.ai-balance.low {
+    color: var(--error-text);
+    font-weight: 600;
+}
+
+/* A suggestion rather than the main action, so it stays compact. */
+.upscale .ai-btn {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
 /* Large preview of the chosen image */
 
 .image-view {

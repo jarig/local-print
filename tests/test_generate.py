@@ -1,8 +1,10 @@
 """Generating an image from a description through OpenRouter."""
 import base64
 import io
+import json
 import os
 import re
+import urllib.error
 
 import pytest
 
@@ -138,6 +140,76 @@ def test_the_generate_option_is_only_rendered_with_a_key(client, monkeypatch):
 def test_generate_route_is_off_without_a_key(client, image_api):
     assert post_prompt(client).status_code == 404
     assert image_api["calls"] == []
+
+
+# --------------------------------------------------------------------------
+# Balance
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def openrouter_account(monkeypatch):
+    """Answer OpenRouter's key and credits endpoints from a dict."""
+    account = {
+        "credits": {"total_credits": 10, "total_usage": 1.2},
+        "key": {"limit": 10, "limit_remaining": 8.88},
+        "fail": set(),
+        "urls": [],
+    }
+
+    def fake_urlopen(request, timeout):
+        account["urls"].append(request.full_url)
+        name = "credits" if request.full_url == openrouter_images.CREDITS_URL else "key"
+        if name in account["fail"]:
+            raise urllib.error.URLError("unreachable")
+        body = json.dumps({"data": account[name]}).encode()
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(openrouter_images.urllib.request, "urlopen", fake_urlopen)
+    return account
+
+
+def test_the_balance_is_the_lower_of_account_and_key(api_key, openrouter_account):
+    assert openrouter_images.balance() == pytest.approx(8.8)
+
+    openrouter_account["key"]["limit_remaining"] = 0.75
+    assert openrouter_images.balance() == pytest.approx(0.75)
+
+
+def test_a_key_without_a_limit_shows_the_account_balance(api_key, openrouter_account):
+    openrouter_account["key"] = {"limit": None, "limit_remaining": None}
+    assert openrouter_images.balance() == pytest.approx(8.8)
+
+
+def test_the_balance_survives_one_endpoint_failing(api_key, openrouter_account):
+    openrouter_account["fail"] = {"credits"}
+    assert openrouter_images.balance() == pytest.approx(8.88)
+
+
+def test_an_unknown_balance_is_none(api_key, openrouter_account):
+    openrouter_account["fail"] = {"credits", "key"}
+    assert openrouter_images.balance() is None
+
+
+def test_an_overdrawn_balance_shows_as_zero(api_key, openrouter_account):
+    openrouter_account["credits"] = {"total_credits": 1, "total_usage": 1.4}
+    assert openrouter_images.balance() == 0
+
+
+def test_balance_route_reports_what_is_left(client, api_key, openrouter_account):
+    assert client.get("/balance").get_json() == {"ok": True, "remaining": 8.8}
+
+
+def test_balance_route_is_quiet_when_unknown(client, api_key, openrouter_account):
+    openrouter_account["fail"] = {"credits", "key"}
+    reply = client.get("/balance")
+    assert reply.status_code == 200
+    assert reply.get_json()["ok"] is False
+
+
+def test_balance_route_is_off_without_a_key(client, openrouter_account):
+    assert client.get("/balance").status_code == 404
+    assert openrouter_account["urls"] == []
 
 
 def test_generate_route_returns_the_image_at_its_real_size(

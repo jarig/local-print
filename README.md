@@ -345,6 +345,11 @@ shown full width so you can check it first. Nothing prints until you press
 again**. Choosing a file of your own, or switching to PDF, abandons a
 generation still in progress.
 
+Under the button, **Balance: $8.80 left** shows what can still be spent: the
+lower of the OpenRouter account's remaining credit and the key's own
+spending limit, since requests stop when either runs out. It refreshes after
+every generate, modify or upscale, turns red below $0.50, and is simply
+hidden if OpenRouter cannot be asked. Anyone on the LAN can see it.
 ### Modifying an image
 
 Once an image is chosen — uploaded, generated or upscaled — the panel turns

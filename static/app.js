@@ -59,6 +59,7 @@
     var promptLabel = document.getElementById("prompt-label");
     var orientationChips = document.getElementById("generate-orientation");
     var modelSelect = document.getElementById("generate-model");
+    var balanceEl = document.getElementById("ai-balance");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
     var imageViewImg = document.getElementById("image-view-img");
@@ -811,6 +812,7 @@
             }
             upscaleRequest = null;
             setUpscaling(false);
+            refreshBalance();
 
             if (request.status !== 200) {
                 upscaleBtn.textContent = label;
@@ -856,6 +858,37 @@
     }
 
     // --- Generating from a description ------------------------------------
+
+    // Below this a single upscale may no longer be affordable.
+    var LOW_BALANCE = 0.5;
+
+    /** Show what is left to spend; quietly stay hidden if unknown. */
+    function refreshBalance() {
+        var url = window.LOCALPRINT && window.LOCALPRINT.balanceUrl;
+        if (!balanceEl || !url || typeof XMLHttpRequest === "undefined") {
+            return;
+        }
+
+        var request = new XMLHttpRequest();
+        request.open("GET", url);
+        request.setRequestHeader("X-Requested-With", "LocalPrint");
+        request.addEventListener("load", function () {
+            var reply = null;
+            try {
+                reply = JSON.parse(request.responseText);
+            } catch (err) {
+                reply = null;
+            }
+            if (!reply || !reply.ok || typeof reply.remaining !== "number") {
+                return; // Keep the last known figure rather than guess.
+            }
+            balanceEl.textContent =
+                "Balance: $" + reply.remaining.toFixed(2) + " left";
+            balanceEl.classList.toggle("low", reply.remaining < LOW_BALANCE);
+            balanceEl.hidden = false;
+        });
+        request.send();
+    }
 
     /** With an image chosen, the panel modifies it instead of drawing anew. */
     function isModifying() {
@@ -986,6 +1019,7 @@
                 return;
             }
             generateRequest = null;
+            refreshBalance();
 
             if (request.status !== 200) {
                 setGenerating(false);
@@ -1164,6 +1198,7 @@
         });
 
         generateBtn.addEventListener("click", startGenerate);
+        refreshBalance();
 
         promptInput.addEventListener("keydown", function (event) {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {

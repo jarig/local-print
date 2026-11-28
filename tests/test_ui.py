@@ -21,6 +21,8 @@ pytestmark = pytest.mark.e2e
 
 PHONE = {"width": 390, "height": 844}
 
+FAKE_BALANCE = 7.5
+
 # The stubbed printer always reports a colour choice, so it is the handiest
 # option to drive in tests.
 COLOUR = 'input[name="opt_ColorModel"][value="RGB"]'
@@ -52,6 +54,13 @@ def page(browser, live_server):
         lambda message: (
             errors.append(message.text) if message.type == "error" else None
         ),
+    )
+
+    # The live server holds a fake OpenRouter key, so answer the balance
+    # check in the browser rather than let it reach OpenRouter.
+    page.route(
+        "**/balance",
+        lambda route: route.fulfill(json={"ok": True, "remaining": FAKE_BALANCE}),
     )
 
     page.goto(live_server)
@@ -860,6 +869,49 @@ def test_choosing_a_file_abandons_a_generation(page, sample_files):
     expect(page.locator("#submit")).to_be_enabled()
     expect(page.locator("#generate-btn")).to_be_enabled()
     expect(page.locator("#generate-btn")).to_have_text("Modify")
+
+
+def test_the_balance_is_shown_and_refreshed_after_generating(page):
+    checks = []
+    page.unroute("**/balance")
+
+    def answer(route):
+        checks.append(route.request)
+        left = FAKE_BALANCE if len(checks) == 1 else 0.3
+        route.fulfill(json={"ok": True, "remaining": left})
+
+    page.route("**/balance", answer)
+    page.reload()
+    fake_generate(page)
+    open_generator(page)
+    balance = page.locator("#ai-balance")
+    expect(balance).to_have_text("Balance: $7.50 left")
+    expect(balance).not_to_have_class(re.compile(r"\blow\b"))
+
+    page.fill("#prompt", "A cat")
+    page.click("#generate-btn")
+
+    expect(balance).to_have_text("Balance: $0.30 left")
+    expect(balance).to_have_class(re.compile(r"\blow\b"))
+
+
+def test_an_unknown_balance_stays_hidden(page):
+    page.unroute("**/balance")
+    page.route("**/balance", lambda route: route.fulfill(json={"ok": False}))
+    page.reload()
+    open_generator(page)
+    page.wait_for_load_state("networkidle")
+    expect(page.locator("#ai-balance")).to_be_hidden()
+
+
+def test_the_upscale_button_is_smaller_than_generate(page, sample_files):
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    expect(page.locator("#upscale-btn")).to_be_visible()
+
+    upscale_box = page.locator("#upscale-btn").bounding_box()
+    generate_box = page.locator("#generate-btn").bounding_box()
+    assert upscale_box["height"] < generate_box["height"]
 
 
 def test_a_chosen_image_turns_the_panel_into_modify(page, sample_files):
