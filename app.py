@@ -280,6 +280,30 @@ def upscale_plan():
     return jsonify(ok=True, **upscale.plan(width, height))
 
 
+def read_uploaded_image(image):
+    """(bytes, extension, (width, height) as displayed) of an image upload.
+
+    Raises ValueError for anything that is not a readable JPEG or PNG.
+    """
+    _, suffix = os.path.splitext(image.filename.lower())
+    if suffix not in config.IMAGE_EXTENSIONS:
+        raise ValueError("Image must be a JPEG or PNG.")
+
+    data = image.read()
+    width, height = upscale.image_size(data)
+
+    # The browser reports the size as displayed. A photo with an EXIF
+    # rotation stores its edges the other way round, and only the displayed
+    # orientation tells the model which way up to draw it.
+    shown = (
+        parse_dimension("width", required=False),
+        parse_dimension("height", required=False),
+    )
+    if all(shown) and sorted(shown) == sorted((width, height)):
+        width, height = shown
+    return data, suffix, (width, height)
+
+
 @app.route("/upscale", methods=["POST"])
 def upscale_image():
     """Upscale an image and send it back for the browser to print."""
@@ -290,23 +314,8 @@ def upscale_image():
     if not image or not image.filename:
         return jsonify(ok=False, message="Please select an image."), 400
 
-    _, suffix = os.path.splitext(image.filename.lower())
-    if suffix not in config.IMAGE_EXTENSIONS:
-        return jsonify(ok=False, message="Image must be a JPEG or PNG."), 400
-
-    data = image.read()
     try:
-        width, height = upscale.image_size(data)
-
-        # The browser reports the size as displayed. A photo with an EXIF
-        # rotation stores its edges the other way round, and only the
-        # displayed orientation tells the model which way up to draw it.
-        shown = (
-            parse_dimension("width", required=False),
-            parse_dimension("height", required=False),
-        )
-        if all(shown) and sorted(shown) == sorted((width, height)):
-            width, height = shown
+        data, suffix, (width, height) = read_uploaded_image(image)
     except ValueError as error:
         return jsonify(ok=False, message=str(error)), 400
 
@@ -461,24 +470,56 @@ STYLE_INSTRUCTIONS = {key: text for key, _label, text in STYLE_PRESETS}
 STORY_STYLES = {"comic"}
 
 
-def compose_prompt(description, style):
-    """The description as typed, framed by the chosen style's instructions."""
+def compose_prompt(description, style, modify=False):
+    """The description as typed, framed by the chosen style's instructions.
+
+    With `modify`, the description says what to change in the attached
+    image rather than what to draw from nothing.
+    """
     instructions = STYLE_INSTRUCTIONS[style]
-    if not instructions:
-        return description
-    heading = "Story" if style in STORY_STYLES else "Subject"
-    return f"{instructions}\n\n{heading}: {description}"
+    story = style in STORY_STYLES
+
+    if not modify:
+        if not instructions:
+            return description
+        heading = "Story" if story else "Subject"
+        return f"{instructions}\n\n{heading}: {description}"
+
+    if story:
+        lead = "Base the characters and setting on the attached image."
+        heading = "Story"
+    else:
+        lead = (
+            "Edit the attached image"
+            + (", redrawing it in the style described above" if instructions else "")
+            + ". Keep everything the changes below do not mention as it is."
+        )
+        heading = "Changes"
+    parts = [instructions] if instructions else []
+    parts.append(f"{lead}\n\n{heading}: {description}")
+    return "\n\n".join(parts)
 
 
 @app.route("/generate", methods=["POST"])
 def generate_image():
-    """Draw an image from a description, for the browser to preview."""
+    """Draw an image from a description, for the browser to preview.
+
+    With an `image` upload, that image is modified as described instead,
+    keeping its orientation.
+    """
     if not openrouter_images.enabled():
         return jsonify(ok=False, message="Image generation is not configured."), 404
 
+    source = request.files.get("image")
+    modify = bool(source and source.filename)
+
     prompt = (request.form.get("prompt") or "").strip()
     if not prompt:
-        return jsonify(ok=False, message="Describe the image to generate."), 400
+        message = (
+            "Describe the changes to make." if modify
+            else "Describe the image to generate."
+        )
+        return jsonify(ok=False, message=message), 400
     if len(prompt) > MAX_PROMPT_LENGTH:
         return jsonify(
             ok=False,
@@ -486,7 +527,14 @@ def generate_image():
             f"{MAX_PROMPT_LENGTH} characters.",
         ), 400
 
-    orientation = request.form.get("orientation") or "portrait"
+    if modify:
+        try:
+            data, suffix, (width, height) = read_uploaded_image(source)
+        except ValueError as error:
+            return jsonify(ok=False, message=str(error)), 400
+        orientation = "landscape" if width > height else "portrait"
+    else:
+        orientation = request.form.get("orientation") or "portrait"
     if orientation not in ("portrait", "landscape"):
         return jsonify(ok=False, message="Invalid orientation."), 400
 
@@ -498,12 +546,17 @@ def generate_image():
     if model not in GENERATE_OPTIONS:
         return jsonify(ok=False, message="Unknown model."), 400
 
+    full_prompt = compose_prompt(prompt, style, modify=modify)
+    options = GENERATE_OPTIONS[model][orientation]
     try:
-        result, media_type = openrouter_images.generate(
-            compose_prompt(prompt, style),
-            model,
-            GENERATE_OPTIONS[model][orientation],
-        )
+        if modify:
+            result, media_type = openrouter_images.edit(
+                data, suffix, full_prompt, model, options, "Modifying the image"
+            )
+        else:
+            result, media_type = openrouter_images.generate(
+                full_prompt, model, options
+            )
     except openrouter_images.ImageAPIError as error:
         return jsonify(ok=False, message=str(error)), 502
 

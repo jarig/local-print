@@ -345,6 +345,20 @@ shown full width so you can check it first. Nothing prints until you press
 again**. Choosing a file of your own, or switching to PDF, abandons a
 generation still in progress.
 
+### Modifying an image
+
+Once an image is chosen — uploaded, generated or upscaled — the panel turns
+into **Modify via text**. Describe the changes ("give the fox a woolly hat",
+"make it night time") and **Modify** sends the picture and the description
+to the chosen model together. The result keeps everything you did not
+mention, and the original's orientation, so the Portrait/Landscape choice is
+hidden. It replaces the chosen image as `<name>-modified.jpg`; modify it
+again to keep refining, or remove it (×) to go back to generating from
+scratch.
+
+A style applies here too: Line art redraws a photo as a colouring page, and
+Comic tells your story with the picture's characters and setting. Sending
+the image adds a little to the cost (about $0.01 more with Grok).
 A model may refuse a description that breaks its content policy; the reason
 it gives is shown as the error. Grok, in the **Permissive** group, refuses
 far less than the others.

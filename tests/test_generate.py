@@ -1,4 +1,6 @@
 """Generating an image from a description through OpenRouter."""
+import base64
+import io
 import os
 import re
 
@@ -8,7 +10,7 @@ import app as app_module
 import config
 import openrouter_images
 import upscale
-from conftest import build_png, http_error
+from conftest import build_jpeg_header, build_png, http_error
 
 JSON_HEADERS = {"X-Requested-With": "LocalPrint"}
 
@@ -228,6 +230,97 @@ def test_generate_route_passes_on_api_failures(client, api_key, image_api):
     reply = post_prompt(client)
     assert reply.status_code == 502
     assert "Rate limit reached" in reply.get_json()["message"]
+
+
+# --------------------------------------------------------------------------
+# Modifying an uploaded image
+# --------------------------------------------------------------------------
+
+
+def post_modify(client, payload, name="photo.jpg", prompt="Add a hat", **fields):
+    data = {"prompt": prompt, "image": (io.BytesIO(payload), name)}
+    data.update(fields)
+    return client.post(
+        "/generate",
+        data=data,
+        content_type="multipart/form-data",
+        headers=JSON_HEADERS,
+    )
+
+
+def test_modifying_sends_the_image_and_the_changes(client, api_key, image_api):
+    photo = build_jpeg_header(600, 800)
+    reply = post_modify(client, photo)
+
+    assert reply.status_code == 200
+    sent = image_api["sent"]()
+    assert sent["input_references"] == [
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(photo).decode()
+            },
+        }
+    ]
+    assert sent["prompt"].startswith("Edit the attached image.")
+    assert sent["prompt"].endswith("Changes: Add a hat")
+    assert sent["model"] == GROK
+    assert sent["aspect_ratio"] == "2:3"
+
+
+def test_a_modified_image_keeps_its_orientation(client, api_key, image_api):
+    # A landscape picture ignores the portrait the form defaults to.
+    post_modify(client, build_jpeg_header(800, 600), orientation="portrait")
+    assert image_api["sent"]()["aspect_ratio"] == "3:2"
+
+
+def test_a_modified_photo_follows_its_displayed_orientation(
+    client, api_key, image_api
+):
+    # Stored landscape, but an EXIF rotation shows it portrait.
+    post_modify(client, build_jpeg_header(800, 600), width="600", height="800")
+    assert image_api["sent"]()["aspect_ratio"] == "2:3"
+
+
+def test_a_style_redraws_the_modified_image(client, api_key, image_api):
+    post_modify(client, build_jpeg_header(600, 800), style="line-art", model=SUNBURST)
+
+    sent = image_api["sent"]()
+    assert sent["prompt"].startswith(app_module.STYLE_INSTRUCTIONS["line-art"])
+    assert "redrawing it in the style described above" in sent["prompt"]
+    assert sent["size"] == "1024x1440"
+
+
+def test_a_comic_takes_its_characters_from_the_image(client, api_key, image_api):
+    post_modify(client, build_jpeg_header(600, 800), prompt="They go sledging",
+                style="comic")
+    prompt = image_api["sent"]()["prompt"]
+    assert "Base the characters and setting on the attached image." in prompt
+    assert prompt.endswith("Story: They go sledging")
+
+
+@pytest.mark.parametrize(
+    "payload, name, prompt, message",
+    [
+        (b"%PDF-1.4", "doc.pdf", "Add a hat", "JPEG or PNG"),
+        (b"garbage", "fake.png", "Add a hat", "valid JPEG or PNG"),
+        (build_png(), "pic.png", "  ", "Describe the changes"),
+    ],
+)
+def test_modifying_validates_its_input(
+    client, api_key, image_api, payload, name, prompt, message
+):
+    reply = post_modify(client, payload, name=name, prompt=prompt)
+    assert reply.status_code == 400
+    assert message in reply.get_json()["message"]
+    assert image_api["calls"] == []
+
+
+def test_a_failed_modification_says_so(client, api_key, image_api):
+    image_api["error"] = http_error(400, b'{"error": {"message": "Rejected."}}')
+    reply = post_modify(client, build_png(60, 80), name="pic.png")
+    assert reply.status_code == 502
+    assert reply.get_json()["message"] == "Modifying the image failed: Rejected."
 
 
 # --------------------------------------------------------------------------

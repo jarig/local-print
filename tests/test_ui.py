@@ -747,7 +747,7 @@ def test_generating_shows_the_image_ready_to_print(page):
         "832\u00d71248 px"
     )
     expect(page.locator("#live-message")).to_contain_text("Image generated")
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
     expect(page.locator("#submit")).to_be_enabled()
     # Generated small to save cost, so a sharper print is one tap away.
     expect(page.locator("#upscale-btn")).to_contain_text("Upscale 832\u00d71248")
@@ -766,7 +766,7 @@ def test_the_chosen_style_is_sent(page):
 
     page.click("#generate-btn")
 
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
     assert 'name="style"\r\n\r\nline-art\r\n' in sent[0].post_data
 
 
@@ -782,13 +782,13 @@ def test_grok_is_the_default_model_and_another_can_be_chosen(page):
     page.fill("#prompt", "A cat")
 
     page.click("#generate-btn")
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
     page.select_option("#generate-model", "openai/gpt-image-2.6-sunburst")
     page.click("#generate-btn")
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
 
     assert 'name="model"\r\n\r\nx-ai/grok-imagine-image-2.0\r\n' in sent[0].post_data
-    assert 'name="model"\r\n\r\nopenai/gpt-image-2.6-sunburst\r\n' in sent[1].post_data
+    assert b'name="model"\r\n\r\nopenai/gpt-image-2.6-sunburst\r\n' in sent[1].post_data_buffer
 
 
 def test_a_png_result_is_kept_as_png(page):
@@ -858,8 +858,64 @@ def test_choosing_a_file_abandons_a_generation(page, sample_files):
 
     expect(page.locator("#filename")).to_have_text("picture.png")
     expect(page.locator("#submit")).to_be_enabled()
-    expect(page.locator("#generate-btn")).to_have_text("Generate")
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
 
+
+def test_a_chosen_image_turns_the_panel_into_modify(page, sample_files):
+    open_generator(page)
+    expect(page.locator("#generate-toggle")).to_have_text("Generate from text")
+    expect(page.locator("#generate-orientation")).to_be_visible()
+
+    choose(page, "#image", sample_files["png"])
+
+    expect(page.locator("#generate-toggle")).to_have_text("Modify via text")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the changes")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+    # The result keeps the original's orientation.
+    expect(page.locator("#generate-orientation")).to_be_hidden()
+
+    page.click("#remove")
+    expect(page.locator("#generate-toggle")).to_have_text("Generate from text")
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
+    expect(page.locator("#generate-orientation")).to_be_visible()
+
+
+def test_modifying_sends_the_image_with_the_description(page, sample_files):
+    sent = fake_generate(page)
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    page.fill("#prompt", "Add a hat")
+
+    page.click("#generate-btn")
+    expect(page.locator("#filename")).to_have_text("picture-modified.jpg")
+    expect(page.locator("#live-message")).to_contain_text("Image modified")
+
+    body = sent[0].post_data_buffer
+    assert b'name="image"; filename="picture.png"' in body
+    assert b'name="width"\r\n\r\n8\r\n' in body
+    assert b'name="orientation"' not in body
+    assert b"Add a hat" in body
+
+    # Modifying again works on the modified image, without piling up names.
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+    assert b'filename="picture-modified.jpg"' in sent[1].post_data_buffer
+    expect(page.locator("#filename")).to_have_text("picture-modified.jpg")
+
+
+def test_removing_the_image_abandons_its_modification(page, sample_files):
+    fake_generate(page, hold=True)
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    page.fill("#prompt", "Add a hat")
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_contain_text("Modifying")
+
+    page.click("#remove")
+
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
 
 def test_a_failed_generation_explains_itself(page):
     fake_generate(

@@ -57,6 +57,7 @@
     var promptError = document.getElementById("prompt-error");
     var styleSelect = document.getElementById("generate-style");
     var promptLabel = document.getElementById("prompt-label");
+    var orientationChips = document.getElementById("generate-orientation");
     var modelSelect = document.getElementById("generate-model");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
@@ -74,11 +75,11 @@
     var upscaling = false;
     var uploading = false;
     var shownSize = null;       // Displayed size of the current image.
+    var imageSize = null;       // The same, for any chosen image.
 
     var generateToken = 0;      // Invalidates a generation the user left.
     var generateRequest = null;
     var generating = false;
-    var generateLabel = "Generate";
 
     function extensionOf(name) {
         var dot = name.lastIndexOf(".");
@@ -544,12 +545,15 @@
         dropIdle.hidden = false;
         dropZone.classList.remove("has-file");
         resetPreview();
+        imageSize = null;
         syncSubmitLock();
+        syncGenerateMode();
     }
 
     function renderPreview(file) {
         releaseThumb();
         resetUpscale();
+        imageSize = null;
         filenameEl.textContent = file.name;
         filesizeEl.textContent = formatSize(file.size);
 
@@ -561,6 +565,7 @@
                 // naturalWidth honours EXIF rotation, so this is the size
                 // as it will be printed.
                 if (token === upscaleToken) {
+                    imageSize = { width: img.naturalWidth, height: img.naturalHeight };
                     imageViewCaption.textContent =
                         formatPixels(img.naturalWidth, img.naturalHeight) +
                         " px";
@@ -587,6 +592,7 @@
         dropIdle.hidden = true;
         dropZone.classList.add("has-file");
         syncSubmitLock();
+        syncGenerateMode();
     }
 
     /** Sync which input is active and whether the pages field applies. */
@@ -851,13 +857,50 @@
 
     // --- Generating from a description ------------------------------------
 
+    /** With an image chosen, the panel modifies it instead of drawing anew. */
+    function isModifying() {
+        return !!(generateBox && !isPdfMode() &&
+            imageInput.files && imageInput.files.length);
+    }
+
+    function generateButtonLabel() {
+        return isModifying() ? "Modify" : "Generate";
+    }
+
+    /** Word the panel for what it will do with the current selection. */
+    function syncGenerateMode() {
+        if (!generateBox) {
+            return;
+        }
+
+        var modify = isModifying();
+        var story = styleSelect.selectedOptions[0].hasAttribute("data-story");
+
+        generateToggle.textContent = modify ? "Modify via text" : "Generate from text";
+        promptLabel.textContent = story
+            ? "Describe the story"
+            : modify ? "Describe the changes" : "Describe the image";
+        promptInput.placeholder = story
+            ? "e.g. A little fox loses his red scarf in the snow, " +
+                "and his friends the owl and the hare help him find it"
+            : modify
+                ? "e.g. Give the fox a woolly hat and make it snow"
+                : "e.g. A fox sitting in a snowy birch forest";
+        // A modified image keeps the original's orientation.
+        orientationChips.hidden = modify;
+        if (!generating) {
+            generateBtn.textContent = generateButtonLabel();
+        }
+    }
+
     function setGenerating(busy) {
         generating = busy;
         generateBtn.disabled = busy;
         promptInput.readOnly = busy;
         generateBtn.textContent = busy
-            ? "Generating\u2026 this can take a minute"
-            : generateLabel;
+            ? (isModifying() ? "Modifying" : "Generating") +
+                "\u2026 this can take a minute"
+            : generateButtonLabel();
         syncSubmitLock();
     }
 
@@ -901,8 +944,13 @@
             return;
         }
 
+        var modify = isModifying();
+        var source = modify ? imageInput.files[0] : null;
+
         if (!prompt) {
-            promptError.textContent = "Describe the image to generate.";
+            promptError.textContent = modify
+                ? "Describe the changes to make."
+                : "Describe the image to generate.";
             promptError.hidden = false;
             promptInput.focus();
             return;
@@ -915,9 +963,17 @@
 
         var data = new FormData();
         data.append("prompt", prompt);
-        data.append("orientation", chosenOrientation());
         data.append("style", styleSelect.value);
         data.append("model", modelSelect.value);
+        if (modify) {
+            data.append("image", source);
+            if (imageSize) {
+                data.append("width", String(imageSize.width));
+                data.append("height", String(imageSize.height));
+            }
+        } else {
+            data.append("orientation", chosenOrientation());
+        }
 
         var request = new XMLHttpRequest();
         generateRequest = request;
@@ -933,7 +989,10 @@
 
             if (request.status !== 200) {
                 setGenerating(false);
-                readBlobError(request, "Image generation failed").then(
+                readBlobError(
+                    request,
+                    modify ? "Modifying the image failed" : "Image generation failed"
+                ).then(
                     function (message) {
                         if (token === generateToken) {
                             showMessage(message, false);
@@ -943,12 +1002,21 @@
                 return;
             }
 
-            var generated = imageFile(request, "generated-" + slugify(prompt));
+            var generated = modify
+                ? imageFile(
+                    request,
+                    // Repeated modifications should not pile up suffixes.
+                    source.name.replace(/\.[^.]*$/, "").replace(/-modified$/, "") +
+                        "-modified"
+                )
+                : imageFile(request, "generated-" + slugify(prompt));
 
             if (acceptFile(generated)) {
-                generateLabel = "Generate again";
                 showMessage(
-                    "Image generated. Check the preview, then print.",
+                    modify
+                        ? "Image modified. Check the preview, then print \u2014 " +
+                            "or describe more changes."
+                        : "Image generated. Check the preview, then print.",
                     true,
                     true
                 );
@@ -1075,6 +1143,8 @@
 
     removeBtn.addEventListener("click", function (event) {
         event.stopPropagation();
+        // A modification of the image being removed must not bring it back.
+        cancelGenerate();
         clearFile();
         showMessage("", true);
     });
@@ -1107,15 +1177,7 @@
         });
 
         // A comic is told rather than pictured, so ask for the story.
-        var imagePlaceholder = promptInput.placeholder;
-        styleSelect.addEventListener("change", function () {
-            var story = styleSelect.selectedOptions[0].hasAttribute("data-story");
-            promptLabel.textContent = story ? "Describe the story" : "Describe the image";
-            promptInput.placeholder = story
-                ? "e.g. A little fox loses his red scarf in the snow, " +
-                    "and his friends the owl and the hare help him find it"
-                : imagePlaceholder;
-        });
+        styleSelect.addEventListener("change", syncGenerateMode);
     }
 
     ["dragenter", "dragover"].forEach(function (name) {
