@@ -287,7 +287,9 @@ get the note but no button, since the model cannot draw them.
 
 Pressing the button sends the image through OpenRouter to
 `openai/gpt-image-2` at high quality, asking for a faithful redraw at that
-size (`MODEL` in `upscale.py`). It
+size (`MODEL` in `upscale.py`). High quality at that size is the expensive part:
+about $0.44 for an 832×1248 → 2336×3520 upscale in testing, against $0.02 at
+low quality. It
 usually takes about a minute; Print is disabled meanwhile. The result
 replaces the chosen file as `<name>-upscaled.jpg`, so you can check the
 preview before printing it — upscaling never prints anything on its own.
