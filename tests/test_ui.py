@@ -621,10 +621,12 @@ def test_printing_waits_while_upscaling(page, sample_files):
     expect(page.locator("#upscale-btn")).to_contain_text("Upscaling")
     expect(page.locator("#submit")).to_be_disabled()
 
-    # Removing the file abandons the upscale and frees the form again.
+    # Removing the file abandons the upscale; with nothing left, Print stays off.
     page.click("#remove")
-    expect(page.locator("#submit")).to_be_enabled()
     expect(page.locator("#upscale")).to_be_hidden()
+    expect(page.locator("#submit")).to_be_disabled()
+    choose_image(page, sample_files["png"])
+    expect(page.locator("#submit")).to_be_enabled()
 
 
 def test_a_failed_upscale_keeps_the_original(page, sample_files):
@@ -840,7 +842,9 @@ def test_printing_waits_while_generating(page):
 
     # Leaving image mode abandons the generation.
     page.click("label:has(#mode-pdf)")
-    expect(page.locator("#submit")).to_be_enabled()
+    page.click("label:has(#mode-image)")
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
 
 
 def test_choosing_a_file_abandons_a_generation(page, sample_files):
@@ -869,7 +873,8 @@ def test_a_failed_generation_explains_itself(page):
 
     expect(page.locator("#live-message")).to_contain_text("Rejected.")
     expect(page.locator("#generate-btn")).to_be_enabled()
-    expect(page.locator("#submit")).to_be_enabled()
+    # Nothing was produced, so there is still nothing to print.
+    expect(page.locator("#submit")).to_be_disabled()
     expect(page.locator("#prompt")).to_have_value("A lighthouse")
 
     page.console_errors[:] = [
@@ -904,9 +909,36 @@ def test_the_large_preview_goes_with_the_image(page, sample_files):
 # --------------------------------------------------------------------------
 
 
-def test_submitting_without_a_file_is_refused(page):
-    page.click("#submit")
-    expect(page.locator("#live-message")).to_contain_text("choose a PDF")
+def test_print_is_greyed_out_until_there_is_something_to_print(page, sample_files):
+    submit = page.locator("#submit")
+    expect(submit).to_be_disabled()
+    grey = submit.evaluate("e => getComputedStyle(e).backgroundColor")
+
+    select_pdf(page, sample_files["pdf1"], pages=1)
+    expect(submit).to_be_enabled()
+    assert submit.evaluate("e => getComputedStyle(e).backgroundColor") != grey
+
+    page.click("#remove")
+    expect(submit).to_be_disabled()
+
+    page.click("label:has(#mode-image)")
+    expect(submit).to_be_disabled()
+    choose(page, "#image", sample_files["png"])
+    expect(submit).to_be_enabled()
+
+
+def test_generate_looks_different_from_print(page, sample_files):
+    open_generator(page)
+    choose(page, "#image", sample_files["png"])
+    expect(page.locator("#submit")).to_be_enabled()
+
+    def background(selector):
+        return page.locator(selector).evaluate(
+            "e => getComputedStyle(e).backgroundImage + getComputedStyle(e).backgroundColor"
+        )
+
+    assert background("#generate-btn") != background("#submit")
+    assert "gradient" in background("#generate-btn")
 
 
 def test_a_successful_print_reports_the_job_and_stays_put(page, sample_files):

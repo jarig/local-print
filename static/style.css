@@ -6,6 +6,11 @@
     --border: #d9d9e0;
     --accent: #2f6fed;
     --accent-soft: #eaf0ff;
+    /* AI actions (Generate, Upscale) get their own colour, apart from Print. */
+    --ai: #7c3aed;
+    --ai-end: #c026d3;
+    --disabled-bg: #d4d4da;
+    --disabled-text: #8a8a94;
     --ok-bg: #e7f6ec;
     --ok-text: #17603a;
     --error-bg: #fdeceb;
@@ -26,6 +31,10 @@
         --border: #2e2e33;
         --accent: #6d9bff;
         --accent-soft: #1b2438;
+        --ai: #8b5cf6;
+        --ai-end: #d946ef;
+        --disabled-bg: #2e2e33;
+        --disabled-text: #77777f;
         --ok-bg: #12301f;
         --ok-text: #7ee2a8;
         --error-bg: #351714;
@@ -416,12 +425,16 @@ h1 {
     padding: 0 16px;
     border: 0;
     border-radius: 10px;
-    background: var(--accent);
+    background: linear-gradient(135deg, var(--ai), var(--ai-end));
     color: #fff;
     font: inherit;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     cursor: pointer;
+}
+
+.ai-btn::before {
+    content: "\2728\00a0";
 }
 
 .ai-btn:disabled {
@@ -430,7 +443,7 @@ h1 {
 }
 
 .ai-btn:focus-visible {
-    outline: 3px solid var(--accent);
+    outline: 3px solid var(--ai);
     outline-offset: 2px;
 }
 
@@ -898,6 +911,13 @@ textarea:focus-visible {
 .submit:disabled {
     opacity: .65;
     cursor: default;
+}
+
+/* Nothing to print yet: grey, rather than a faded version of the real thing. */
+.submit:disabled:not(.busy) {
+    opacity: 1;
+    color: var(--disabled-text);
+    background: var(--disabled-bg);
 }
 
 .progress {

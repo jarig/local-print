@@ -72,6 +72,7 @@
     var upscaleToken = 0;       // Invalidates upscale work for old files.
     var upscaleRequest = null;
     var upscaling = false;
+    var uploading = false;
     var shownSize = null;       // Displayed size of the current image.
 
     var generateToken = 0;      // Invalidates a generation the user left.
@@ -543,6 +544,7 @@
         dropIdle.hidden = false;
         dropZone.classList.remove("has-file");
         resetPreview();
+        syncSubmitLock();
     }
 
     function renderPreview(file) {
@@ -584,6 +586,7 @@
         preview.hidden = false;
         dropIdle.hidden = true;
         dropZone.classList.add("has-file");
+        syncSubmitLock();
     }
 
     /** Sync which input is active and whether the pages field applies. */
@@ -667,7 +670,13 @@
      * waste paper on exactly the print the replacement is meant to avoid.
      */
     function syncSubmitLock() {
-        submitBtn.disabled = upscaling || generating;
+        var input = activeInput();
+        var hasFile = !!(input.files && input.files.length);
+        submitBtn.disabled = uploading || upscaling || generating || !hasFile;
+        submitBtn.classList.toggle("busy", uploading);
+        submitBtn.title = hasFile ? "" : (
+            isPdfMode() ? "Choose a PDF to print" : "Choose or generate an image to print"
+        );
     }
 
     /** Forget any upscale offer or request for the previous file. */
@@ -1011,7 +1020,8 @@
     }
 
     function setBusy(busy) {
-        submitBtn.disabled = busy;
+        uploading = busy;
+        syncSubmitLock();
         progress.hidden = !busy;
         if (!busy) {
             bar.style.width = "0";
