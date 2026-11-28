@@ -535,7 +535,7 @@ def choose_image(page, path):
 
 
 def fake_upscale(page, status=200, body=None, size=(2480, 3312)):
-    """Answer the upscale request in the browser, never reaching OpenAI."""
+    """Answer the upscale request in the browser, never reaching OpenRouter."""
     sent = []
 
     def handle(route):
@@ -652,7 +652,8 @@ def test_a_failed_upscale_keeps_the_original(page, sample_files):
 # Generating an image from a description
 # --------------------------------------------------------------------------
 
-GENERATED = (1024, 1440)
+# What Grok Imagine returns at 1K in 2:3, the default.
+GENERATED = (832, 1248)
 
 
 def open_generator(page):
@@ -660,8 +661,8 @@ def open_generator(page):
     page.click("#generate-toggle")
 
 
-def fake_generate(page, status=200, body=None, hold=False):
-    """Answer the generate request in the browser, never reaching OpenAI."""
+def fake_generate(page, status=200, body=None, hold=False, image_type="image/jpeg"):
+    """Answer the generate request in the browser, never reaching OpenRouter."""
     sent = []
 
     def handle(route):
@@ -671,7 +672,7 @@ def fake_generate(page, status=200, body=None, hold=False):
         if status == 200:
             route.fulfill(
                 status=200,
-                content_type="image/jpeg",
+                content_type=image_type,
                 headers={
                     "X-Generated-Width": str(GENERATED[0]),
                     "X-Generated-Height": str(GENERATED[1]),
@@ -741,13 +742,13 @@ def test_generating_shows_the_image_ready_to_print(page):
     )
     expect(page.locator("#image-view")).to_be_visible()
     expect(page.locator("#image-view-caption")).to_have_text(
-        "1024\u00d71440 px"
+        "832\u00d71248 px"
     )
     expect(page.locator("#live-message")).to_contain_text("Image generated")
     expect(page.locator("#generate-btn")).to_have_text("Generate again")
     expect(page.locator("#submit")).to_be_enabled()
     # Generated small to save cost, so a sharper print is one tap away.
-    expect(page.locator("#upscale-btn")).to_contain_text("Upscale 1024\u00d71440")
+    expect(page.locator("#upscale-btn")).to_contain_text("Upscale 832\u00d71248")
 
     body = sent[0].post_data
     assert "A red fox in the snow!" in body
@@ -767,22 +768,33 @@ def test_the_chosen_style_is_sent(page):
     assert 'name="style"\r\n\r\nline-art\r\n' in sent[0].post_data
 
 
-def test_detailed_is_off_by_default_and_sent_when_on(page):
+def test_grok_is_the_default_model_and_another_can_be_chosen(page):
     sent = fake_generate(page)
     open_generator(page)
-    expect(page.locator("#generate-detailed")).not_to_be_checked()
+    expect(page.locator("#generate-model")).to_have_value("x-ai/grok-imagine-image-2.0")
+    expect(page.locator("#generate-detailed")).to_have_count(0)
+    groups = page.locator("#generate-model optgroup").evaluate_all(
+        "groups => groups.map(g => g.label)"
+    )
+    assert groups == ["Permissive", "Other"]
     page.fill("#prompt", "A cat")
 
     page.click("#generate-btn")
     expect(page.locator("#generate-btn")).to_have_text("Generate again")
-    page.click(".generate-detail .switch")
-    expect(page.locator("#generate-detailed")).to_be_checked()
+    page.select_option("#generate-model", "openai/gpt-image-2.6-sunburst")
     page.click("#generate-btn")
     expect(page.locator("#generate-btn")).to_have_text("Generate again")
 
-    assert 'name="detailed"\r\n\r\n0\r\n' in sent[0].post_data
-    assert 'name="detailed"\r\n\r\n1\r\n' in sent[1].post_data
+    assert 'name="model"\r\n\r\nx-ai/grok-imagine-image-2.0\r\n' in sent[0].post_data
+    assert 'name="model"\r\n\r\nopenai/gpt-image-2.6-sunburst\r\n' in sent[1].post_data
 
+
+def test_a_png_result_is_kept_as_png(page):
+    fake_generate(page, image_type="image/png")
+    open_generator(page)
+    page.fill("#prompt", "A cat")
+    page.click("#generate-btn")
+    expect(page.locator("#filename")).to_have_text("generated-a-cat.png")
 
 def test_choosing_the_comic_style_asks_for_a_story(page):
     open_generator(page)

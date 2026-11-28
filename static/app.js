@@ -57,7 +57,7 @@
     var promptError = document.getElementById("prompt-error");
     var styleSelect = document.getElementById("generate-style");
     var promptLabel = document.getElementById("prompt-label");
-    var detailedToggle = document.getElementById("generate-detailed");
+    var modelSelect = document.getElementById("generate-model");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
     var imageViewImg = document.getElementById("image-view-img");
@@ -736,6 +736,13 @@
         request.send();
     }
 
+    /** The image a blob request returned, named for its real format. */
+    function imageFile(request, base) {
+        var type = request.response.type === "image/png" ? "image/png" : "image/jpeg";
+        var ext = type === "image/png" ? ".png" : ".jpg";
+        return new File([request.response], base + ext, { type: type });
+    }
+
     /** The server's JSON message from a failed blob request. */
     function readBlobError(request, fallback) {
         return new Promise(function (resolve) {
@@ -801,11 +808,7 @@
             }
 
             var base = file.name.replace(/\.[^.]*$/, "") || "image";
-            var upscaled = new File(
-                [request.response],
-                base + "-upscaled.jpg",
-                { type: "image/jpeg" }
-            );
+            var upscaled = imageFile(request, base + "-upscaled");
 
             if (acceptFile(upscaled)) {
                 showMessage(
@@ -905,7 +908,7 @@
         data.append("prompt", prompt);
         data.append("orientation", chosenOrientation());
         data.append("style", styleSelect.value);
-        data.append("detailed", detailedToggle.checked ? "1" : "0");
+        data.append("model", modelSelect.value);
 
         var request = new XMLHttpRequest();
         generateRequest = request;
@@ -931,11 +934,7 @@
                 return;
             }
 
-            var generated = new File(
-                [request.response],
-                "generated-" + slugify(prompt) + ".jpg",
-                { type: "image/jpeg" }
-            );
+            var generated = imageFile(request, "generated-" + slugify(prompt));
 
             if (acceptFile(generated)) {
                 generateLabel = "Generate again";

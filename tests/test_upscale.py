@@ -1,29 +1,17 @@
 """Upscaling low-resolution images: when it is offered, and the API call."""
+import base64
 import io
 import os
-import struct
 import urllib.error
 
 import pytest
 
 import config
-import openai_images
+import openrouter_images
 import upscale
-from conftest import build_png, http_error
+from conftest import build_jpeg_header, build_png, http_error
 
 JSON_HEADERS = {"X-Requested-With": "LocalPrint"}
-
-
-def build_jpeg_header(width, height):
-    """Just enough of a JPEG for its size to be read: SOI, APP0, SOF0."""
-    app0 = b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-    sof0 = struct.pack(">BHHB", 8, height, width, 3) + b"\x01\x22\x00" * 3
-    return (
-        b"\xff\xd8"
-        + b"\xff\xe0" + struct.pack(">H", len(app0) + 2) + app0
-        + b"\xff\xc0" + struct.pack(">H", len(sof0) + 2) + sof0
-        + b"\xff\xd9"
-    )
 
 
 # --------------------------------------------------------------------------
@@ -100,51 +88,75 @@ def test_unreadable_images_are_refused(data):
 
 
 # --------------------------------------------------------------------------
-# Calling OpenAI
+# Calling the image API
 # --------------------------------------------------------------------------
 
 
-def test_upscale_sends_the_image_and_size(api_key, openai):
+def test_upscale_sends_the_image_and_size(api_key, image_api):
     png = build_png(10, 12)
     result = upscale.upscale(png, ".png", (2480, 3312))
 
-    assert result == b"fake-jpeg"
-    request = openai["calls"][0]["request"]
-    assert request.full_url == openai_images.EDITS_URL
+    assert result == (image_api["result"], "image/jpeg")
+    request = image_api["calls"][0]["request"]
+    assert request.full_url == openrouter_images.IMAGES_URL
     assert request.get_header("Authorization") == f"Bearer {api_key}"
 
-    body = request.data
-    assert b'name="size"\r\n\r\n2480x3312\r\n' in body
-    assert b'name="model"\r\n\r\ngpt-image-2\r\n' in body
-    assert b'name="output_format"\r\n\r\njpeg\r\n' in body
-    assert b"Content-Type: image/png\r\n\r\n" + png in body
+    sent = image_api["sent"]()
+    assert sent["model"] == "openai/gpt-image-2"
+    assert sent["size"] == "2480x3312"
+    assert sent["quality"] == "high"
+    assert sent["output_format"] == "jpeg"
+    assert sent["prompt"] == upscale.PROMPT
+    assert sent["input_references"] == [
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": "data:image/png;base64," + base64.b64encode(png).decode()
+            },
+        }
+    ]
 
 
-def test_upscale_reports_the_apis_own_error(api_key, openai):
-    openai["error"] = http_error(
+def test_upscale_reports_the_apis_own_error(api_key, image_api):
+    image_api["error"] = http_error(
         400, b'{"error": {"message": "Your request was rejected."}}'
     )
-    with pytest.raises(openai_images.OpenAIError, match="Your request was rejected"):
+    with pytest.raises(
+        openrouter_images.ImageAPIError, match="Upscaling failed: Your request was rejected"
+    ):
         upscale.upscale(build_png(), ".png", (1024, 1024))
 
 
-def test_upscale_survives_an_error_without_a_body(api_key, openai):
-    openai["error"] = http_error(503, b"")
-    with pytest.raises(openai_images.OpenAIError, match="HTTP 503"):
+def test_upscale_survives_an_error_without_a_body(api_key, image_api):
+    image_api["error"] = http_error(503, b"")
+    with pytest.raises(openrouter_images.ImageAPIError, match="HTTP 503"):
         upscale.upscale(build_png(), ".png", (1024, 1024))
 
 
-def test_upscale_reports_an_unreachable_api(api_key, openai):
-    openai["error"] = urllib.error.URLError("no route to host")
-    with pytest.raises(openai_images.OpenAIError, match="Could not reach OpenAI"):
+def test_upscale_reports_an_unreachable_api(api_key, image_api):
+    image_api["error"] = urllib.error.URLError("no route to host")
+    with pytest.raises(
+        openrouter_images.ImageAPIError, match="Could not reach OpenRouter"
+    ):
         upscale.upscale(build_png(), ".png", (1024, 1024))
 
 
-def test_upscale_needs_a_key(monkeypatch, openai):
-    monkeypatch.setattr(config, "OPENAI_API_KEY", "")
-    with pytest.raises(openai_images.OpenAIError, match="not configured"):
+def test_unprintable_formats_are_refused(api_key, image_api):
+    image_api["media_type"] = "image/webp"
+    with pytest.raises(openrouter_images.ImageAPIError, match="cannot be printed"):
         upscale.upscale(build_png(), ".png", (1024, 1024))
-    assert openai["calls"] == []
+
+
+def test_png_results_are_passed_on_as_png(api_key, image_api):
+    image_api["result"], image_api["media_type"] = build_png(4, 4), "image/png"
+    assert upscale.upscale(build_png(), ".png", (1024, 1024))[1] == "image/png"
+
+
+def test_upscale_needs_a_key(monkeypatch, image_api):
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
+    with pytest.raises(openrouter_images.ImageAPIError, match="not configured"):
+        upscale.upscale(build_png(), ".png", (1024, 1024))
+    assert image_api["calls"] == []
 
 
 # --------------------------------------------------------------------------
@@ -166,14 +178,14 @@ def post_image(client, payload, name="small.png", **fields):
 def test_the_button_is_only_rendered_with_a_key(client, monkeypatch):
     assert 'id="upscale"' not in client.get("/").get_data(as_text=True)
 
-    monkeypatch.setattr(config, "OPENAI_API_KEY", "sk-test-key")
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "sk-or-test-key")
     assert 'id="upscale"' in client.get("/").get_data(as_text=True)
 
 
-def test_routes_are_off_without_a_key(client, openai):
+def test_routes_are_off_without_a_key(client, image_api):
     assert client.get("/upscale/plan?width=10&height=10").status_code == 404
     assert post_image(client, build_png()).status_code == 404
-    assert openai["calls"] == []
+    assert image_api["calls"] == []
 
 
 def test_plan_route_describes_the_image(client, api_key):
@@ -191,18 +203,36 @@ def test_plan_route_rejects_bad_sizes(client, api_key, query):
     assert client.get("/upscale/plan?" + query).status_code == 400
 
 
-def test_upscale_route_returns_the_upscaled_image(client, api_key, openai):
+def test_upscale_route_returns_the_upscaled_image(client, api_key, image_api):
+    image_api["result"] = build_jpeg_header(2480, 3312)
     reply = post_image(client, build_png(60, 80))
 
     assert reply.status_code == 200
     assert reply.mimetype == "image/jpeg"
-    assert reply.data == b"fake-jpeg"
+    assert reply.data == image_api["result"]
     assert reply.headers["X-Upscaled-Width"] == "2480"
     assert reply.headers["X-Upscaled-Height"] == "3312"
+    assert image_api["sent"]()["size"] == "2480x3312"
+
+
+def test_upscale_route_reports_the_size_actually_returned(
+    client, api_key, image_api
+):
+    image_api["result"] = build_jpeg_header(2400, 3200)
+    reply = post_image(client, build_png(60, 80))
+    assert reply.headers["X-Upscaled-Width"] == "2400"
+    assert reply.headers["X-Upscaled-Height"] == "3200"
+
+
+def test_upscale_route_refuses_an_unreadable_result(client, api_key, image_api):
+    image_api["result"] = b"not an image"
+    reply = post_image(client, build_png(60, 80))
+    assert reply.status_code == 502
+    assert "unreadable" in reply.get_json()["message"]
 
 
 def test_upscale_route_follows_the_displayed_orientation(
-    client, api_key, openai
+    client, api_key, image_api
 ):
     # Stored landscape, but an EXIF rotation shows it portrait.
     reply = post_image(
@@ -210,22 +240,25 @@ def test_upscale_route_follows_the_displayed_orientation(
     )
 
     assert reply.status_code == 200
-    assert b'name="size"\r\n\r\n2480x3312\r\n' in openai["calls"][0]["request"].data
-    assert b"Content-Type: image/jpeg" in openai["calls"][0]["request"].data
+    sent = image_api["sent"]()
+    assert sent["size"] == "2480x3312"
+    assert sent["input_references"][0]["image_url"]["url"].startswith(
+        "data:image/jpeg;base64,"
+    )
 
 
 def test_upscale_route_ignores_a_size_that_does_not_match(
-    client, api_key, openai
+    client, api_key, image_api
 ):
     post_image(client, build_png(60, 80), width=1000, height=2000)
-    assert b'name="size"\r\n\r\n2480x3312\r\n' in openai["calls"][0]["request"].data
+    assert image_api["sent"]()["size"] == "2480x3312"
 
 
-def test_upscale_route_refuses_sharp_images(client, api_key, openai):
+def test_upscale_route_refuses_sharp_images(client, api_key, image_api):
     reply = post_image(client, build_png(2480, 3508))
     assert reply.status_code == 400
     assert "already sharp" in reply.get_json()["message"]
-    assert openai["calls"] == []
+    assert image_api["calls"] == []
 
 
 @pytest.mark.parametrize(
@@ -236,21 +269,21 @@ def test_upscale_route_refuses_sharp_images(client, api_key, openai):
     ],
 )
 def test_upscale_route_refuses_non_images(
-    client, api_key, openai, payload, name, message
+    client, api_key, image_api, payload, name, message
 ):
     reply = post_image(client, payload, name=name)
     assert reply.status_code == 400
     assert message in reply.get_json()["message"]
-    assert openai["calls"] == []
+    assert image_api["calls"] == []
 
 
-def test_upscale_route_passes_on_api_failures(client, api_key, openai):
-    openai["error"] = http_error(
-        429, b'{"error": {"message": "Rate limit reached."}}'
+def test_upscale_route_passes_on_api_failures(client, api_key, image_api):
+    image_api["error"] = http_error(
+        402, b'{"error": {"message": "Insufficient credits."}}'
     )
     reply = post_image(client, build_png(60, 80))
     assert reply.status_code == 502
-    assert "Rate limit reached" in reply.get_json()["message"]
+    assert "Insufficient credits" in reply.get_json()["message"]
 
 
 # --------------------------------------------------------------------------
@@ -258,20 +291,21 @@ def test_upscale_route_passes_on_api_failures(client, api_key, openai):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.openai
+@pytest.mark.live_api
 @pytest.mark.skipif(
-    not os.environ.get("LOCALPRINT_TEST_OPENAI_API_KEY"),
-    reason="set LOCALPRINT_TEST_OPENAI_API_KEY to call OpenAI (costs money)",
+    not os.environ.get("LOCALPRINT_TEST_OPENROUTER_API_KEY"),
+    reason="set LOCALPRINT_TEST_OPENROUTER_API_KEY to call OpenRouter (costs money)",
 )
-def test_openai_really_upscales_a_small_image():
+def test_openrouter_really_upscales_a_small_image():
     plan = upscale.plan(48, 64)
     size = (plan["target"]["width"], plan["target"]["height"])
 
-    result = upscale.upscale(
+    result, media_type = upscale.upscale(
         build_png(48, 64),
         ".png",
         size,
-        api_key=os.environ["LOCALPRINT_TEST_OPENAI_API_KEY"],
+        api_key=os.environ["LOCALPRINT_TEST_OPENROUTER_API_KEY"],
     )
 
+    assert media_type == "image/jpeg"
     assert upscale.image_size(result) == size
