@@ -149,6 +149,78 @@ def image_size(data):
     raise ValueError("Could not read the image. Is it a valid JPEG or PNG?")
 
 
+def image_suffix(data):
+    """The file extension for PNG or JPEG bytes, judged by content alone."""
+    if data.startswith(PNG_SIGNATURE):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    raise ValueError("The image must be a JPEG or PNG.")
+
+
+# EXIF orientations 5 to 8 turn the picture a quarter, swapping its edges.
+EXIF_ORIENTATION_TAG = 0x0112
+QUARTER_TURN_ORIENTATIONS = {5, 6, 7, 8}
+
+
+def _exif_orientation(exif):
+    """The orientation in an EXIF block (after "Exif\\0\\0"), or 1."""
+    order = {b"II": "<", b"MM": ">"}.get(exif[:2])
+    if not order or len(exif) < 8:
+        return 1
+
+    (ifd,) = struct.unpack(order + "I", exif[4:8])
+    if ifd + 2 > len(exif):
+        return 1
+    (count,) = struct.unpack(order + "H", exif[ifd:ifd + 2])
+
+    for index in range(count):
+        entry = ifd + 2 + index * 12
+        if entry + 12 > len(exif):
+            break
+        tag, _kind = struct.unpack(order + "HH", exif[entry:entry + 4])
+        if tag == EXIF_ORIENTATION_TAG:
+            (value,) = struct.unpack(order + "H", exif[entry + 8:entry + 10])
+            return value
+    return 1
+
+
+def jpeg_orientation(data):
+    """The EXIF orientation of a JPEG, or 1 when it has none."""
+    if not data.startswith(b"\xff\xd8"):
+        return 1
+
+    offset = 2
+    while offset + 4 <= len(data):
+        if data[offset] != 0xFF:
+            break
+        marker = data[offset + 1]
+        if marker == 0xFF:
+            offset += 1
+            continue
+        if marker in JPEG_STANDALONE_MARKERS:
+            offset += 2
+            continue
+        # Start of scan: the headers are over.
+        if marker == 0xDA:
+            break
+
+        (length,) = struct.unpack(">H", data[offset + 2:offset + 4])
+        segment = data[offset + 4:offset + 2 + length]
+        if marker == 0xE1 and segment.startswith(b"Exif\x00\x00"):
+            return _exif_orientation(segment[6:])
+        offset += 2 + length
+    return 1
+
+
+def displayed_size(data):
+    """(width, height) of a PNG or JPEG as it is shown, EXIF rotation applied."""
+    width, height = image_size(data)
+    if jpeg_orientation(data) in QUARTER_TURN_ORIENTATIONS:
+        return height, width
+    return width, height
+
+
 # --------------------------------------------------------------------------
 # Upscaling
 # --------------------------------------------------------------------------

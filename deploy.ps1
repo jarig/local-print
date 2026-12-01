@@ -75,6 +75,9 @@ $files = @(
     "printing.py",
     "upscale.py",
     "openrouter_images.py",
+    "generation.py",
+    "documents.py",
+    "mcp_server.py",
     "config.py",
     "requirements.txt",
     "start.sh",
@@ -132,6 +135,9 @@ try {
         (Join-Path $staging "printing.py") `
         (Join-Path $staging "upscale.py") `
         (Join-Path $staging "openrouter_images.py") `
+        (Join-Path $staging "generation.py") `
+        (Join-Path $staging "documents.py") `
+        (Join-Path $staging "mcp_server.py") `
         (Join-Path $staging "config.py") `
         (Join-Path $staging "requirements.txt") `
         (Join-Path $staging "start.sh") `
@@ -160,10 +166,13 @@ finally {
     }
 }
 
-Write-Host "Setting permissions and verifying..." -ForegroundColor Cyan
+Write-Host "Installing requirements, setting permissions and verifying..." -ForegroundColor Cyan
 # No double quotes in the remote command: PowerShell strips them when passing
 # arguments to a native executable, which silently corrupts the Python snippet.
+# Requirements are installed first, so a release that adds a dependency
+# imports cleanly instead of failing verification.
 $verify = "cd ~/$RemotePath && chmod +x start.sh install.sh app.py && " +
+          "venv/bin/pip install --quiet --disable-pip-version-check -r requirements.txt && " +
           "venv/bin/python3 -c 'import app; print(app.config.PRINTER, app.config.PORT)'"
 $imported = ssh $target $verify
 if ($LASTEXITCODE -ne 0) { throw "Remote verification failed." }
