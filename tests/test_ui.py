@@ -21,6 +21,8 @@ pytestmark = pytest.mark.e2e
 
 PHONE = {"width": 390, "height": 844}
 
+FAKE_BALANCE = 7.5
+
 # The stubbed printer always reports a colour choice, so it is the handiest
 # option to drive in tests.
 COLOUR = 'input[name="opt_ColorModel"][value="RGB"]'
@@ -52,6 +54,13 @@ def page(browser, live_server):
         lambda message: (
             errors.append(message.text) if message.type == "error" else None
         ),
+    )
+
+    # The live server holds a fake OpenRouter key, so answer the balance
+    # check in the browser rather than let it reach OpenRouter.
+    page.route(
+        "**/balance",
+        lambda route: route.fulfill(json={"ok": True, "remaining": FAKE_BALANCE}),
     )
 
     page.goto(live_server)
@@ -535,7 +544,7 @@ def choose_image(page, path):
 
 
 def fake_upscale(page, status=200, body=None, size=(2480, 3312)):
-    """Answer the upscale request in the browser, never reaching OpenAI."""
+    """Answer the upscale request in the browser, never reaching OpenRouter."""
     sent = []
 
     def handle(route):
@@ -621,10 +630,12 @@ def test_printing_waits_while_upscaling(page, sample_files):
     expect(page.locator("#upscale-btn")).to_contain_text("Upscaling")
     expect(page.locator("#submit")).to_be_disabled()
 
-    # Removing the file abandons the upscale and frees the form again.
+    # Removing the file abandons the upscale; with nothing left, Print stays off.
     page.click("#remove")
-    expect(page.locator("#submit")).to_be_enabled()
     expect(page.locator("#upscale")).to_be_hidden()
+    expect(page.locator("#submit")).to_be_disabled()
+    choose_image(page, sample_files["png"])
+    expect(page.locator("#submit")).to_be_enabled()
 
 
 def test_a_failed_upscale_keeps_the_original(page, sample_files):
@@ -652,7 +663,8 @@ def test_a_failed_upscale_keeps_the_original(page, sample_files):
 # Generating an image from a description
 # --------------------------------------------------------------------------
 
-GENERATED = (1024, 1440)
+# What Grok Imagine returns at 1K in 2:3, the default.
+GENERATED = (832, 1248)
 
 
 def open_generator(page):
@@ -660,8 +672,8 @@ def open_generator(page):
     page.click("#generate-toggle")
 
 
-def fake_generate(page, status=200, body=None, hold=False):
-    """Answer the generate request in the browser, never reaching OpenAI."""
+def fake_generate(page, status=200, body=None, hold=False, image_type="image/jpeg"):
+    """Answer the generate request in the browser, never reaching OpenRouter."""
     sent = []
 
     def handle(route):
@@ -671,7 +683,7 @@ def fake_generate(page, status=200, body=None, hold=False):
         if status == 200:
             route.fulfill(
                 status=200,
-                content_type="image/jpeg",
+                content_type=image_type,
                 headers={
                     "X-Generated-Width": str(GENERATED[0]),
                     "X-Generated-Height": str(GENERATED[1]),
@@ -741,13 +753,13 @@ def test_generating_shows_the_image_ready_to_print(page):
     )
     expect(page.locator("#image-view")).to_be_visible()
     expect(page.locator("#image-view-caption")).to_have_text(
-        "1024\u00d71440 px"
+        "832\u00d71248 px"
     )
     expect(page.locator("#live-message")).to_contain_text("Image generated")
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
     expect(page.locator("#submit")).to_be_enabled()
     # Generated small to save cost, so a sharper print is one tap away.
-    expect(page.locator("#upscale-btn")).to_contain_text("Upscale 1024\u00d71440")
+    expect(page.locator("#upscale-btn")).to_contain_text("Upscale 832\u00d71248")
 
     body = sent[0].post_data
     assert "A red fox in the snow!" in body
@@ -763,8 +775,50 @@ def test_the_chosen_style_is_sent(page):
 
     page.click("#generate-btn")
 
-    expect(page.locator("#generate-btn")).to_have_text("Generate again")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
     assert 'name="style"\r\n\r\nline-art\r\n' in sent[0].post_data
+
+
+def test_grok_is_the_default_model_and_another_can_be_chosen(page):
+    sent = fake_generate(page)
+    open_generator(page)
+    expect(page.locator("#generate-model")).to_have_value("x-ai/grok-imagine-image-2.0")
+    expect(page.locator("#generate-detailed")).to_have_count(0)
+    groups = page.locator("#generate-model optgroup").evaluate_all(
+        "groups => groups.map(g => g.label)"
+    )
+    assert groups == ["Permissive", "Other"]
+    page.fill("#prompt", "A cat")
+
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+    page.select_option("#generate-model", "openai/gpt-image-2.6-sunburst")
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+
+    assert 'name="model"\r\n\r\nx-ai/grok-imagine-image-2.0\r\n' in sent[0].post_data
+    assert b'name="model"\r\n\r\nopenai/gpt-image-2.6-sunburst\r\n' in sent[1].post_data_buffer
+
+
+def test_a_png_result_is_kept_as_png(page):
+    fake_generate(page, image_type="image/png")
+    open_generator(page)
+    page.fill("#prompt", "A cat")
+    page.click("#generate-btn")
+    expect(page.locator("#filename")).to_have_text("generated-a-cat.png")
+
+def test_choosing_the_comic_style_asks_for_a_story(page):
+    open_generator(page)
+    expect(page.locator("#prompt-label")).to_have_text("Describe the image")
+
+    page.select_option("#generate-style", "comic")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the story")
+    assert "loses his red scarf" in page.locator("#prompt").get_attribute(
+        "placeholder"
+    )
+
+    page.select_option("#generate-style", "line-art")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the image")
 
 
 def test_the_generated_image_is_what_gets_printed(page):
@@ -797,7 +851,9 @@ def test_printing_waits_while_generating(page):
 
     # Leaving image mode abandons the generation.
     page.click("label:has(#mode-pdf)")
-    expect(page.locator("#submit")).to_be_enabled()
+    page.click("label:has(#mode-image)")
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
 
 
 def test_choosing_a_file_abandons_a_generation(page, sample_files):
@@ -811,8 +867,107 @@ def test_choosing_a_file_abandons_a_generation(page, sample_files):
 
     expect(page.locator("#filename")).to_have_text("picture.png")
     expect(page.locator("#submit")).to_be_enabled()
-    expect(page.locator("#generate-btn")).to_have_text("Generate")
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
 
+
+def test_the_balance_is_shown_and_refreshed_after_generating(page):
+    checks = []
+    page.unroute("**/balance")
+
+    def answer(route):
+        checks.append(route.request)
+        left = FAKE_BALANCE if len(checks) == 1 else 0.3
+        route.fulfill(json={"ok": True, "remaining": left})
+
+    page.route("**/balance", answer)
+    page.reload()
+    fake_generate(page)
+    open_generator(page)
+    balance = page.locator("#ai-balance")
+    expect(balance).to_have_text("Balance: $7.50 left")
+    expect(balance).not_to_have_class(re.compile(r"\blow\b"))
+
+    page.fill("#prompt", "A cat")
+    page.click("#generate-btn")
+
+    expect(balance).to_have_text("Balance: $0.30 left")
+    expect(balance).to_have_class(re.compile(r"\blow\b"))
+
+
+def test_an_unknown_balance_stays_hidden(page):
+    page.unroute("**/balance")
+    page.route("**/balance", lambda route: route.fulfill(json={"ok": False}))
+    page.reload()
+    open_generator(page)
+    page.wait_for_load_state("networkidle")
+    expect(page.locator("#ai-balance")).to_be_hidden()
+
+
+def test_the_upscale_button_is_smaller_than_generate(page, sample_files):
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    expect(page.locator("#upscale-btn")).to_be_visible()
+
+    upscale_box = page.locator("#upscale-btn").bounding_box()
+    generate_box = page.locator("#generate-btn").bounding_box()
+    assert upscale_box["height"] < generate_box["height"]
+
+
+def test_a_chosen_image_turns_the_panel_into_modify(page, sample_files):
+    open_generator(page)
+    expect(page.locator("#generate-toggle")).to_have_text("Generate from text")
+    expect(page.locator("#generate-orientation")).to_be_visible()
+
+    choose(page, "#image", sample_files["png"])
+
+    expect(page.locator("#generate-toggle")).to_have_text("Modify via text")
+    expect(page.locator("#prompt-label")).to_have_text("Describe the changes")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+    # The result keeps the original's orientation.
+    expect(page.locator("#generate-orientation")).to_be_hidden()
+
+    page.click("#remove")
+    expect(page.locator("#generate-toggle")).to_have_text("Generate from text")
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
+    expect(page.locator("#generate-orientation")).to_be_visible()
+
+
+def test_modifying_sends_the_image_with_the_description(page, sample_files):
+    sent = fake_generate(page)
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    page.fill("#prompt", "Add a hat")
+
+    page.click("#generate-btn")
+    expect(page.locator("#filename")).to_have_text("picture-modified.jpg")
+    expect(page.locator("#live-message")).to_contain_text("Image modified")
+
+    body = sent[0].post_data_buffer
+    assert b'name="image"; filename="picture.png"' in body
+    assert b'name="width"\r\n\r\n8\r\n' in body
+    assert b'name="orientation"' not in body
+    assert b"Add a hat" in body
+
+    # Modifying again works on the modified image, without piling up names.
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_have_text("Modify")
+    assert b'filename="picture-modified.jpg"' in sent[1].post_data_buffer
+    expect(page.locator("#filename")).to_have_text("picture-modified.jpg")
+
+
+def test_removing_the_image_abandons_its_modification(page, sample_files):
+    fake_generate(page, hold=True)
+    open_generator(page)
+    choose_image(page, sample_files["png"])
+    page.fill("#prompt", "Add a hat")
+    page.click("#generate-btn")
+    expect(page.locator("#generate-btn")).to_contain_text("Modifying")
+
+    page.click("#remove")
+
+    expect(page.locator("#generate-btn")).to_be_enabled()
+    expect(page.locator("#generate-btn")).to_have_text("Generate")
 
 def test_a_failed_generation_explains_itself(page):
     fake_generate(
@@ -826,7 +981,8 @@ def test_a_failed_generation_explains_itself(page):
 
     expect(page.locator("#live-message")).to_contain_text("Rejected.")
     expect(page.locator("#generate-btn")).to_be_enabled()
-    expect(page.locator("#submit")).to_be_enabled()
+    # Nothing was produced, so there is still nothing to print.
+    expect(page.locator("#submit")).to_be_disabled()
     expect(page.locator("#prompt")).to_have_value("A lighthouse")
 
     page.console_errors[:] = [
@@ -861,9 +1017,36 @@ def test_the_large_preview_goes_with_the_image(page, sample_files):
 # --------------------------------------------------------------------------
 
 
-def test_submitting_without_a_file_is_refused(page):
-    page.click("#submit")
-    expect(page.locator("#live-message")).to_contain_text("choose a PDF")
+def test_print_is_greyed_out_until_there_is_something_to_print(page, sample_files):
+    submit = page.locator("#submit")
+    expect(submit).to_be_disabled()
+    grey = submit.evaluate("e => getComputedStyle(e).backgroundColor")
+
+    select_pdf(page, sample_files["pdf1"], pages=1)
+    expect(submit).to_be_enabled()
+    assert submit.evaluate("e => getComputedStyle(e).backgroundColor") != grey
+
+    page.click("#remove")
+    expect(submit).to_be_disabled()
+
+    page.click("label:has(#mode-image)")
+    expect(submit).to_be_disabled()
+    choose(page, "#image", sample_files["png"])
+    expect(submit).to_be_enabled()
+
+
+def test_generate_looks_different_from_print(page, sample_files):
+    open_generator(page)
+    choose(page, "#image", sample_files["png"])
+    expect(page.locator("#submit")).to_be_enabled()
+
+    def background(selector):
+        return page.locator(selector).evaluate(
+            "e => getComputedStyle(e).backgroundImage + getComputedStyle(e).backgroundColor"
+        )
+
+    assert background("#generate-btn") != background("#submit")
+    assert "gradient" in background("#generate-btn")
 
 
 def test_a_successful_print_reports_the_job_and_stays_put(page, sample_files):

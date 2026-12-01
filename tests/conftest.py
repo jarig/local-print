@@ -24,14 +24,14 @@ os.environ["LOCALPRINT_CONFIG"] = str(ROOT / "localprint.conf.example")
 # The app must never touch a real printer during tests.
 os.environ["LOCALPRINT_FAKE_PRINTER"] = "1"
 
-# Nor spend money on OpenAI. A real key is only used by the opt-in live test,
-# which reads its own variable.
-os.environ.pop("LOCALPRINT_OPENAI_API_KEY", None)
-FAKE_OPENAI_KEY = "sk-test-not-a-real-key"
+# Nor spend money on image models. A real key is only used by the opt-in live
+# tests, which read their own variable.
+os.environ.pop("LOCALPRINT_OPENROUTER_API_KEY", None)
+FAKE_API_KEY = "sk-or-test-not-a-real-key"
 
 import app as app_module  # noqa: E402
 import config  # noqa: E402
-import openai_images  # noqa: E402
+import openrouter_images  # noqa: E402
 import printing  # noqa: E402
 
 
@@ -201,15 +201,27 @@ def client(flask_app):
 
 
 # --------------------------------------------------------------------------
-# OpenAI, stubbed
+# The image API, stubbed
 # --------------------------------------------------------------------------
+
+
+def build_jpeg_header(width, height):
+    """Just enough of a JPEG for its size to be read: SOI, APP0, SOF0."""
+    app0 = b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sof0 = struct.pack(">BHHB", 8, height, width, 3) + b"\x01\x22\x00" * 3
+    return (
+        b"\xff\xd8"
+        + b"\xff\xe0" + struct.pack(">H", len(app0) + 2) + app0
+        + b"\xff\xc0" + struct.pack(">H", len(sof0) + 2) + sof0
+        + b"\xff\xd9"
+    )
 
 
 @pytest.fixture
 def api_key(monkeypatch):
     """Turn the AI features on, with a key that is never sent anywhere."""
-    monkeypatch.setattr(config, "OPENAI_API_KEY", FAKE_OPENAI_KEY)
-    return FAKE_OPENAI_KEY
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", FAKE_API_KEY)
+    return FAKE_API_KEY
 
 
 class _FakeReply(io.BytesIO):
@@ -221,25 +233,37 @@ class _FakeReply(io.BytesIO):
 
 
 @pytest.fixture
-def openai(monkeypatch):
-    """Stand in for the OpenAI image API, recording every request."""
-    state = {"result": b"fake-jpeg", "error": None, "calls": []}
+def image_api(monkeypatch):
+    """Stand in for OpenRouter's image API, recording every request.
+
+    `sent(i)` is the JSON payload of the i-th request.
+    """
+    state = {
+        "result": build_jpeg_header(832, 1248),
+        "media_type": "image/jpeg",
+        "error": None,
+        "calls": [],
+    }
 
     def fake_urlopen(request, timeout):
         state["calls"].append({"request": request, "timeout": timeout})
         if state["error"]:
             raise state["error"]
-        image = base64.b64encode(state["result"]).decode()
-        return _FakeReply(json.dumps({"data": [{"b64_json": image}]}).encode())
+        image = {
+            "b64_json": base64.b64encode(state["result"]).decode(),
+            "media_type": state["media_type"],
+        }
+        return _FakeReply(json.dumps({"data": [image]}).encode())
 
-    monkeypatch.setattr(openai_images.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(openrouter_images.urllib.request, "urlopen", fake_urlopen)
+    state["sent"] = lambda index=0: json.loads(state["calls"][index]["request"].data)
     return state
 
 
 def http_error(status, body):
     """An error response from the API, as urllib raises it."""
     return urllib.error.HTTPError(
-        openai_images.EDITS_URL, status, "error", {}, io.BytesIO(body)
+        openrouter_images.IMAGES_URL, status, "error", {}, io.BytesIO(body)
     )
 
 
@@ -288,8 +312,8 @@ def live_server(tmp_path_factory):
     environment["LOCALPRINT_DEBUG"] = "0"
     environment["LOCALPRINT_PORT"] = str(port)
     # Turns the Upscale button on. Browser tests intercept the upscale
-    # request itself, so this key never reaches OpenAI.
-    environment["LOCALPRINT_OPENAI_API_KEY"] = FAKE_OPENAI_KEY
+    # request itself, so this key never reaches OpenRouter.
+    environment["LOCALPRINT_OPENROUTER_API_KEY"] = FAKE_API_KEY
 
     # The server logs every request, so its output goes to a file rather than
     # a pipe: an undrained pipe fills up and blocks the server mid-suite.
@@ -339,6 +363,6 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
-        "openai: calls the real OpenAI API; runs only when "
-        "LOCALPRINT_TEST_OPENAI_API_KEY is set",
+        "live_api: calls the real OpenRouter API; runs only when "
+        "LOCALPRINT_TEST_OPENROUTER_API_KEY is set",
     )

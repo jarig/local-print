@@ -56,6 +56,10 @@
     var promptInput = document.getElementById("prompt");
     var promptError = document.getElementById("prompt-error");
     var styleSelect = document.getElementById("generate-style");
+    var promptLabel = document.getElementById("prompt-label");
+    var orientationChips = document.getElementById("generate-orientation");
+    var modelSelect = document.getElementById("generate-model");
+    var balanceEl = document.getElementById("ai-balance");
     var generateBtn = document.getElementById("generate-btn");
     var imageView = document.getElementById("image-view");
     var imageViewImg = document.getElementById("image-view-img");
@@ -70,12 +74,13 @@
     var upscaleToken = 0;       // Invalidates upscale work for old files.
     var upscaleRequest = null;
     var upscaling = false;
+    var uploading = false;
     var shownSize = null;       // Displayed size of the current image.
+    var imageSize = null;       // The same, for any chosen image.
 
     var generateToken = 0;      // Invalidates a generation the user left.
     var generateRequest = null;
     var generating = false;
-    var generateLabel = "Generate";
 
     function extensionOf(name) {
         var dot = name.lastIndexOf(".");
@@ -541,11 +546,15 @@
         dropIdle.hidden = false;
         dropZone.classList.remove("has-file");
         resetPreview();
+        imageSize = null;
+        syncSubmitLock();
+        syncGenerateMode();
     }
 
     function renderPreview(file) {
         releaseThumb();
         resetUpscale();
+        imageSize = null;
         filenameEl.textContent = file.name;
         filesizeEl.textContent = formatSize(file.size);
 
@@ -557,6 +566,7 @@
                 // naturalWidth honours EXIF rotation, so this is the size
                 // as it will be printed.
                 if (token === upscaleToken) {
+                    imageSize = { width: img.naturalWidth, height: img.naturalHeight };
                     imageViewCaption.textContent =
                         formatPixels(img.naturalWidth, img.naturalHeight) +
                         " px";
@@ -582,6 +592,8 @@
         preview.hidden = false;
         dropIdle.hidden = true;
         dropZone.classList.add("has-file");
+        syncSubmitLock();
+        syncGenerateMode();
     }
 
     /** Sync which input is active and whether the pages field applies. */
@@ -665,7 +677,13 @@
      * waste paper on exactly the print the replacement is meant to avoid.
      */
     function syncSubmitLock() {
-        submitBtn.disabled = upscaling || generating;
+        var input = activeInput();
+        var hasFile = !!(input.files && input.files.length);
+        submitBtn.disabled = uploading || upscaling || generating || !hasFile;
+        submitBtn.classList.toggle("busy", uploading);
+        submitBtn.title = hasFile ? "" : (
+            isPdfMode() ? "Choose a PDF to print" : "Choose or generate an image to print"
+        );
     }
 
     /** Forget any upscale offer or request for the previous file. */
@@ -734,6 +752,13 @@
         request.send();
     }
 
+    /** The image a blob request returned, named for its real format. */
+    function imageFile(request, base) {
+        var type = request.response.type === "image/png" ? "image/png" : "image/jpeg";
+        var ext = type === "image/png" ? ".png" : ".jpg";
+        return new File([request.response], base + ext, { type: type });
+    }
+
     /** The server's JSON message from a failed blob request. */
     function readBlobError(request, fallback) {
         return new Promise(function (resolve) {
@@ -787,6 +812,7 @@
             }
             upscaleRequest = null;
             setUpscaling(false);
+            refreshBalance();
 
             if (request.status !== 200) {
                 upscaleBtn.textContent = label;
@@ -799,11 +825,7 @@
             }
 
             var base = file.name.replace(/\.[^.]*$/, "") || "image";
-            var upscaled = new File(
-                [request.response],
-                base + "-upscaled.jpg",
-                { type: "image/jpeg" }
-            );
+            var upscaled = imageFile(request, base + "-upscaled");
 
             if (acceptFile(upscaled)) {
                 showMessage(
@@ -837,13 +859,81 @@
 
     // --- Generating from a description ------------------------------------
 
+    // Below this a single upscale may no longer be affordable.
+    var LOW_BALANCE = 0.5;
+
+    /** Show what is left to spend; quietly stay hidden if unknown. */
+    function refreshBalance() {
+        var url = window.LOCALPRINT && window.LOCALPRINT.balanceUrl;
+        if (!balanceEl || !url || typeof XMLHttpRequest === "undefined") {
+            return;
+        }
+
+        var request = new XMLHttpRequest();
+        request.open("GET", url);
+        request.setRequestHeader("X-Requested-With", "LocalPrint");
+        request.addEventListener("load", function () {
+            var reply = null;
+            try {
+                reply = JSON.parse(request.responseText);
+            } catch (err) {
+                reply = null;
+            }
+            if (!reply || !reply.ok || typeof reply.remaining !== "number") {
+                return; // Keep the last known figure rather than guess.
+            }
+            balanceEl.textContent =
+                "Balance: $" + reply.remaining.toFixed(2) + " left";
+            balanceEl.classList.toggle("low", reply.remaining < LOW_BALANCE);
+            balanceEl.hidden = false;
+        });
+        request.send();
+    }
+
+    /** With an image chosen, the panel modifies it instead of drawing anew. */
+    function isModifying() {
+        return !!(generateBox && !isPdfMode() &&
+            imageInput.files && imageInput.files.length);
+    }
+
+    function generateButtonLabel() {
+        return isModifying() ? "Modify" : "Generate";
+    }
+
+    /** Word the panel for what it will do with the current selection. */
+    function syncGenerateMode() {
+        if (!generateBox) {
+            return;
+        }
+
+        var modify = isModifying();
+        var story = styleSelect.selectedOptions[0].hasAttribute("data-story");
+
+        generateToggle.textContent = modify ? "Modify via text" : "Generate from text";
+        promptLabel.textContent = story
+            ? "Describe the story"
+            : modify ? "Describe the changes" : "Describe the image";
+        promptInput.placeholder = story
+            ? "e.g. A little fox loses his red scarf in the snow, " +
+                "and his friends the owl and the hare help him find it"
+            : modify
+                ? "e.g. Give the fox a woolly hat and make it snow"
+                : "e.g. A fox sitting in a snowy birch forest";
+        // A modified image keeps the original's orientation.
+        orientationChips.hidden = modify;
+        if (!generating) {
+            generateBtn.textContent = generateButtonLabel();
+        }
+    }
+
     function setGenerating(busy) {
         generating = busy;
         generateBtn.disabled = busy;
         promptInput.readOnly = busy;
         generateBtn.textContent = busy
-            ? "Generating\u2026 this can take a minute"
-            : generateLabel;
+            ? (isModifying() ? "Modifying" : "Generating") +
+                "\u2026 this can take a minute"
+            : generateButtonLabel();
         syncSubmitLock();
     }
 
@@ -887,8 +977,13 @@
             return;
         }
 
+        var modify = isModifying();
+        var source = modify ? imageInput.files[0] : null;
+
         if (!prompt) {
-            promptError.textContent = "Describe the image to generate.";
+            promptError.textContent = modify
+                ? "Describe the changes to make."
+                : "Describe the image to generate.";
             promptError.hidden = false;
             promptInput.focus();
             return;
@@ -901,8 +996,17 @@
 
         var data = new FormData();
         data.append("prompt", prompt);
-        data.append("orientation", chosenOrientation());
         data.append("style", styleSelect.value);
+        data.append("model", modelSelect.value);
+        if (modify) {
+            data.append("image", source);
+            if (imageSize) {
+                data.append("width", String(imageSize.width));
+                data.append("height", String(imageSize.height));
+            }
+        } else {
+            data.append("orientation", chosenOrientation());
+        }
 
         var request = new XMLHttpRequest();
         generateRequest = request;
@@ -915,10 +1019,14 @@
                 return;
             }
             generateRequest = null;
+            refreshBalance();
 
             if (request.status !== 200) {
                 setGenerating(false);
-                readBlobError(request, "Image generation failed").then(
+                readBlobError(
+                    request,
+                    modify ? "Modifying the image failed" : "Image generation failed"
+                ).then(
                     function (message) {
                         if (token === generateToken) {
                             showMessage(message, false);
@@ -928,16 +1036,21 @@
                 return;
             }
 
-            var generated = new File(
-                [request.response],
-                "generated-" + slugify(prompt) + ".jpg",
-                { type: "image/jpeg" }
-            );
+            var generated = modify
+                ? imageFile(
+                    request,
+                    // Repeated modifications should not pile up suffixes.
+                    source.name.replace(/\.[^.]*$/, "").replace(/-modified$/, "") +
+                        "-modified"
+                )
+                : imageFile(request, "generated-" + slugify(prompt));
 
             if (acceptFile(generated)) {
-                generateLabel = "Generate again";
                 showMessage(
-                    "Image generated. Check the preview, then print.",
+                    modify
+                        ? "Image modified. Check the preview, then print \u2014 " +
+                            "or describe more changes."
+                        : "Image generated. Check the preview, then print.",
                     true,
                     true
                 );
@@ -1009,7 +1122,8 @@
     }
 
     function setBusy(busy) {
-        submitBtn.disabled = busy;
+        uploading = busy;
+        syncSubmitLock();
         progress.hidden = !busy;
         if (!busy) {
             bar.style.width = "0";
@@ -1063,6 +1177,8 @@
 
     removeBtn.addEventListener("click", function (event) {
         event.stopPropagation();
+        // A modification of the image being removed must not bring it back.
+        cancelGenerate();
         clearFile();
         showMessage("", true);
     });
@@ -1082,6 +1198,7 @@
         });
 
         generateBtn.addEventListener("click", startGenerate);
+        refreshBalance();
 
         promptInput.addEventListener("keydown", function (event) {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -1093,6 +1210,9 @@
         promptInput.addEventListener("input", function () {
             promptError.hidden = true;
         });
+
+        // A comic is told rather than pictured, so ask for the story.
+        styleSelect.addEventListener("change", syncGenerateMode);
     }
 
     ["dragenter", "dragover"].forEach(function (name) {

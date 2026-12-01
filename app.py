@@ -16,7 +16,7 @@ from flask import (
 )
 
 import config
-import openai_images
+import openrouter_images
 import printing
 import upscale
 
@@ -109,9 +109,12 @@ def respond(message, status=200, ok=False):
         max_copies=config.MAX_COPIES,
         printer_options=printing.discover_options(),
         queue=printing.queue_status(),
-        ai_enabled=openai_images.enabled(),
+        ai_enabled=openrouter_images.enabled(),
         max_prompt_length=MAX_PROMPT_LENGTH,
         style_presets=STYLE_PRESETS,
+        story_styles=STORY_STYLES,
+        generate_models=GENERATE_MODELS,
+        default_generate_model=DEFAULT_GENERATE_MODEL,
     ), status
 
 
@@ -267,7 +270,7 @@ def parse_dimension(name, required=True):
 @app.route("/upscale/plan")
 def upscale_plan():
     """Whether an image of this size is too small for A4, and the fix."""
-    if not openai_images.enabled():
+    if not openrouter_images.enabled():
         return jsonify(ok=False, message="Upscaling is not configured."), 404
     try:
         width = parse_dimension("width")
@@ -277,33 +280,42 @@ def upscale_plan():
     return jsonify(ok=True, **upscale.plan(width, height))
 
 
+def read_uploaded_image(image):
+    """(bytes, extension, (width, height) as displayed) of an image upload.
+
+    Raises ValueError for anything that is not a readable JPEG or PNG.
+    """
+    _, suffix = os.path.splitext(image.filename.lower())
+    if suffix not in config.IMAGE_EXTENSIONS:
+        raise ValueError("Image must be a JPEG or PNG.")
+
+    data = image.read()
+    width, height = upscale.image_size(data)
+
+    # The browser reports the size as displayed. A photo with an EXIF
+    # rotation stores its edges the other way round, and only the displayed
+    # orientation tells the model which way up to draw it.
+    shown = (
+        parse_dimension("width", required=False),
+        parse_dimension("height", required=False),
+    )
+    if all(shown) and sorted(shown) == sorted((width, height)):
+        width, height = shown
+    return data, suffix, (width, height)
+
+
 @app.route("/upscale", methods=["POST"])
 def upscale_image():
     """Upscale an image and send it back for the browser to print."""
-    if not openai_images.enabled():
+    if not openrouter_images.enabled():
         return jsonify(ok=False, message="Upscaling is not configured."), 404
 
     image = request.files.get("image")
     if not image or not image.filename:
         return jsonify(ok=False, message="Please select an image."), 400
 
-    _, suffix = os.path.splitext(image.filename.lower())
-    if suffix not in config.IMAGE_EXTENSIONS:
-        return jsonify(ok=False, message="Image must be a JPEG or PNG."), 400
-
-    data = image.read()
     try:
-        width, height = upscale.image_size(data)
-
-        # The browser reports the size as displayed. A photo with an EXIF
-        # rotation stores its edges the other way round, and only the
-        # displayed orientation tells the model which way up to draw it.
-        shown = (
-            parse_dimension("width", required=False),
-            parse_dimension("height", required=False),
-        )
-        if all(shown) and sorted(shown) == sorted((width, height)):
-            width, height = shown
+        data, suffix, (width, height) = read_uploaded_image(image)
     except ValueError as error:
         return jsonify(ok=False, message=str(error)), 400
 
@@ -316,39 +328,92 @@ def upscale_image():
 
     size = (target["width"], target["height"])
     try:
-        result = upscale.upscale(data, suffix, size)
-    except openai_images.OpenAIError as error:
+        result, media_type = upscale.upscale(data, suffix, size)
+    except openrouter_images.ImageAPIError as error:
         return jsonify(ok=False, message=str(error)), 502
 
+    return image_response(result, media_type, "X-Upscaled")
+
+
+def image_response(data, media_type, header_prefix):
+    """Send an image back, with its real size for the browser to report."""
+    try:
+        width, height = upscale.image_size(data)
+    except ValueError:
+        return jsonify(
+            ok=False, message="The image model returned an unreadable image."
+        ), 502
+
     return Response(
-        result,
-        mimetype="image/jpeg",
+        data,
+        mimetype=media_type,
         headers={
-            "X-Upscaled-Width": str(size[0]),
-            "X-Upscaled-Height": str(size[1]),
+            f"{header_prefix}-Width": str(width),
+            f"{header_prefix}-Height": str(height),
             "Cache-Control": "no-store",
         },
     )
 
 
-# A4's proportions (1:√2) at the smallest size that still previews well,
-# about 123 dpi on paper. Output tokens, and so cost, grow with the pixel
-# count; a picture worth printing sharply can be upscaled afterwards.
-GENERATE_SIZES = {
-    "portrait": (1024, 1440),
-    "landscape": (1440, 1024),
+# Models offered for generating, grouped as the drop-down shows them:
+# (group, ((key, label, hint, options by orientation), ...)). Each model
+# takes its own size settings, so those live alongside it. All run at low
+# quality, which looks barely different on paper and costs far less.
+GENERATE_MODELS = (
+    (
+        "Permissive",
+        (
+            (
+                "x-ai/grok-imagine-image-2.0",
+                "Grok Imagine 2.0",
+                "fewer limits",
+                # 1K is its smallest size. A4 is 1:\u221a2, which it cannot
+                # draw; 2:3 and 3:4 are equally close, filling 94% of the
+                # page either way.
+                {
+                    "portrait": {
+                        "resolution": "1K", "aspect_ratio": "2:3", "quality": "low",
+                    },
+                    "landscape": {
+                        "resolution": "1K", "aspect_ratio": "3:2", "quality": "low",
+                    },
+                },
+            ),
+        ),
+    ),
+    (
+        "Other",
+        (
+            (
+                "openai/gpt-image-2.6-sunburst",
+                "GPT Image 2.6 Sunburst",
+                "detailed",
+                # Exact A4 proportions, the smallest size that previews well.
+                {
+                    "portrait": {
+                        "size": "1024x1440", "quality": "low", "output_format": "jpeg",
+                    },
+                    "landscape": {
+                        "size": "1440x1024", "quality": "low", "output_format": "jpeg",
+                    },
+                },
+            ),
+        ),
+    ),
+)
+GENERATE_OPTIONS = {
+    key: options
+    for _group, models in GENERATE_MODELS
+    for key, _label, _hint, options in models
 }
-
-# Low quality costs about a tenth of medium (153 against 1,418 output tokens
-# at 1024x1440) and is barely distinguishable on paper.
-GENERATE_QUALITY = "low"
+DEFAULT_GENERATE_MODEL = "x-ai/grok-imagine-image-2.0"
 
 # The model accepts far more, but a description longer than this is almost
 # certainly a paste gone wrong.
 MAX_PROMPT_LENGTH = 4000
 
 # Style presets for generated images: (key, label, instructions). The
-# browser only ever sends a key, so the instructions sent to OpenAI are
+# browser only ever sends a key, so the instructions sent to the model are
 # always one of these.
 STYLE_PRESETS = (
     ("none", "No style", ""),
@@ -362,6 +427,23 @@ STYLE_PRESETS = (
         "shading, no hatching, no gradients, no filled black areas and no "
         "texture. Keep the detail simple enough to colour with pencils or "
         "crayons. No text, no border and no frame.",
+    ),
+    (
+        "comic",
+        "Comic (line art)",
+        "A comic page in black-and-white line art, made to be printed and "
+        "coloured in by hand. Divide the page into between 3 and 6 panels, "
+        "whichever number suits the story best, arranged in a tidy grid with "
+        "bold black panel borders and white gutters, read left to right, top "
+        "to bottom. Tell the story below from beginning to end across the "
+        "panels, with the same characters drawn consistently in every panel. "
+        "Give the characters short dialogue in speech bubbles, and add brief "
+        "caption boxes where they help. Keep every line of text short, "
+        "correctly spelled and clearly hand-lettered, in the same language "
+        "as the story. Clean black outlines of even weight on a pure white "
+        "background; strictly no colour, no grey, no shading, no hatching "
+        "and no filled black areas, with open space inside shapes for "
+        "colouring.",
     ),
     (
         "photo",
@@ -384,24 +466,60 @@ STYLE_PRESETS = (
 )
 STYLE_INSTRUCTIONS = {key: text for key, _label, text in STYLE_PRESETS}
 
+# For a comic the description is the plot rather than a scene.
+STORY_STYLES = {"comic"}
 
-def compose_prompt(description, style):
-    """The description as typed, framed by the chosen style's instructions."""
+
+def compose_prompt(description, style, modify=False):
+    """The description as typed, framed by the chosen style's instructions.
+
+    With `modify`, the description says what to change in the attached
+    image rather than what to draw from nothing.
+    """
     instructions = STYLE_INSTRUCTIONS[style]
-    if not instructions:
-        return description
-    return f"{instructions}\n\nSubject: {description}"
+    story = style in STORY_STYLES
+
+    if not modify:
+        if not instructions:
+            return description
+        heading = "Story" if story else "Subject"
+        return f"{instructions}\n\n{heading}: {description}"
+
+    if story:
+        lead = "Base the characters and setting on the attached image."
+        heading = "Story"
+    else:
+        lead = (
+            "Edit the attached image"
+            + (", redrawing it in the style described above" if instructions else "")
+            + ". Keep everything the changes below do not mention as it is."
+        )
+        heading = "Changes"
+    parts = [instructions] if instructions else []
+    parts.append(f"{lead}\n\n{heading}: {description}")
+    return "\n\n".join(parts)
 
 
 @app.route("/generate", methods=["POST"])
 def generate_image():
-    """Draw an image from a description, for the browser to preview."""
-    if not openai_images.enabled():
+    """Draw an image from a description, for the browser to preview.
+
+    With an `image` upload, that image is modified as described instead,
+    keeping its orientation.
+    """
+    if not openrouter_images.enabled():
         return jsonify(ok=False, message="Image generation is not configured."), 404
+
+    source = request.files.get("image")
+    modify = bool(source and source.filename)
 
     prompt = (request.form.get("prompt") or "").strip()
     if not prompt:
-        return jsonify(ok=False, message="Describe the image to generate."), 400
+        message = (
+            "Describe the changes to make." if modify
+            else "Describe the image to generate."
+        )
+        return jsonify(ok=False, message=message), 400
     if len(prompt) > MAX_PROMPT_LENGTH:
         return jsonify(
             ok=False,
@@ -409,31 +527,53 @@ def generate_image():
             f"{MAX_PROMPT_LENGTH} characters.",
         ), 400
 
-    orientation = request.form.get("orientation") or "portrait"
-    size = GENERATE_SIZES.get(orientation)
-    if not size:
+    if modify:
+        try:
+            data, suffix, (width, height) = read_uploaded_image(source)
+        except ValueError as error:
+            return jsonify(ok=False, message=str(error)), 400
+        orientation = "landscape" if width > height else "portrait"
+    else:
+        orientation = request.form.get("orientation") or "portrait"
+    if orientation not in ("portrait", "landscape"):
         return jsonify(ok=False, message="Invalid orientation."), 400
 
     style = request.form.get("style") or "none"
     if style not in STYLE_INSTRUCTIONS:
         return jsonify(ok=False, message="Unknown style."), 400
 
+    model = request.form.get("model") or DEFAULT_GENERATE_MODEL
+    if model not in GENERATE_OPTIONS:
+        return jsonify(ok=False, message="Unknown model."), 400
+
+    full_prompt = compose_prompt(prompt, style, modify=modify)
+    options = GENERATE_OPTIONS[model][orientation]
     try:
-        result = openai_images.generate(
-            compose_prompt(prompt, style), size, quality=GENERATE_QUALITY
-        )
-    except openai_images.OpenAIError as error:
+        if modify:
+            result, media_type = openrouter_images.edit(
+                data, suffix, full_prompt, model, options, "Modifying the image"
+            )
+        else:
+            result, media_type = openrouter_images.generate(
+                full_prompt, model, options
+            )
+    except openrouter_images.ImageAPIError as error:
         return jsonify(ok=False, message=str(error)), 502
 
-    return Response(
-        result,
-        mimetype="image/jpeg",
-        headers={
-            "X-Generated-Width": str(size[0]),
-            "X-Generated-Height": str(size[1]),
-            "Cache-Control": "no-store",
-        },
-    )
+    return image_response(result, media_type, "X-Generated")
+
+
+@app.route("/balance")
+def ai_balance():
+    """What is left to spend on AI images, for the panel to show."""
+    if not openrouter_images.enabled():
+        return jsonify(ok=False, message="AI images are not configured."), 404
+
+    left = openrouter_images.balance()
+    if left is None:
+        # Not an error worth surfacing: the panel simply shows no balance.
+        return jsonify(ok=False, message="Balance unavailable.")
+    return jsonify(ok=True, remaining=round(left, 2))
 
 
 @app.errorhandler(413)

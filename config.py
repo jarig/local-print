@@ -134,10 +134,9 @@ if MAX_COPIES < MIN_COPIES:
 PDF_EXTENSIONS = {".pdf"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
-# Optional: OpenAI image features -- upscaling low-resolution images and
-# generating images from text. Without a key neither is offered.
-OPENAI_API_KEY = _optional("LOCALPRINT_OPENAI_API_KEY")
-IMAGE_MODEL = _optional("LOCALPRINT_OPENAI_IMAGE_MODEL") or "gpt-image-2"
+# Optional: AI image features through OpenRouter -- upscaling low-resolution
+# images and generating images from text. Without a key neither is offered.
+OPENROUTER_API_KEY = _optional("LOCALPRINT_OPENROUTER_API_KEY")
 
 # Development switches, normally left unset.
 FAKE_PRINTER = _flag("LOCALPRINT_FAKE_PRINTER")

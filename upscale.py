@@ -2,14 +2,13 @@
 
 A photo that looks fine on a phone can be far too small for a sheet of
 paper: stretched across A4 its pixels become visible. This module decides
-when that is the case and, if an OpenAI API key is configured, asks an image
-model to redraw the picture at a printable resolution.
+when that is the case and, if an OpenRouter API key is configured, asks an
+image model to redraw the picture at a printable resolution.
 """
 import math
 import struct
 
-import openai_images
-from openai_images import MAX_ASPECT, MAX_EDGE, MAX_PIXELS, MIN_PIXELS, SIZE_STEP
+import openrouter_images
 
 # A4 in inches, portrait.
 A4_INCHES = (210 / 25.4, 297 / 25.4)
@@ -20,6 +19,14 @@ LOW_RES_DPI = 150
 
 # What an upscale aims for: photo-quality print resolution.
 TARGET_DPI = 300
+
+# The model that redraws the image, and the custom output sizes it accepts.
+MODEL = "openai/gpt-image-2"
+MAX_EDGE = 3840
+MAX_PIXELS = 8_294_400
+MIN_PIXELS = 655_360
+SIZE_STEP = 16
+MAX_ASPECT = 3
 
 PROMPT = (
     "Upscale this image to a higher resolution for printing. Reproduce it "
@@ -147,8 +154,21 @@ def image_size(data):
 # --------------------------------------------------------------------------
 
 
-def upscale(data, suffix, size, api_key=None, model=None):
-    """Redraw the image at `size` (width, height). Returns JPEG bytes."""
-    return openai_images.edit(
-        data, suffix, size, PROMPT, "Upscaling", api_key=api_key, model=model
+def upscale(data, suffix, size, api_key=None):
+    """Redraw the image at `size` (width, height).
+
+    Returns (image bytes, media type).
+    """
+    return openrouter_images.edit(
+        data,
+        suffix,
+        PROMPT,
+        MODEL,
+        {
+            "size": f"{size[0]}x{size[1]}",
+            "quality": "high",
+            "output_format": "jpeg",
+        },
+        "Upscaling",
+        api_key=api_key,
     )

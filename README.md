@@ -45,13 +45,13 @@ account.
 - **Drag and drop** with upload progress.
 - **Upscaling for low-resolution images** (optional) — an image too small
   to print sharply on A4 gets an *Upscale 480×640 → 2480×3312* button that
-  redraws it through OpenAI. See [Upscaling](#upscaling).
-- **Generate from text** (optional) — describe a picture, preview what
-  OpenAI draws, then print it. See [Generating images](#generating-images).
+  redraws it through an AI image model. See [Upscaling](#upscaling).
+- **Generate from text** (optional) — describe a picture, preview what an
+  AI image model draws, then print it. See [Generating images](#generating-images).
 - **Large image preview** — the chosen image is shown full width before
   printing.
 - **Works offline** — no CDNs. `pdf.js` is vendored, so the LAN needs no
-  internet access. (Only the optional OpenAI features reach out.)
+  internet access. (Only the optional AI features reach out, to OpenRouter.)
 - **Works without JavaScript** — the form degrades to a plain POST.
 
 ## Requirements
@@ -207,8 +207,7 @@ Optional settings, which turn a feature on when present:
 
 | Setting | Purpose |
 | --- | --- |
-| `LOCALPRINT_OPENAI_API_KEY` | OpenAI API key; enables [Upscaling](#upscaling) and [Generating images](#generating-images) |
-| `LOCALPRINT_OPENAI_IMAGE_MODEL` | Image model for both (default `gpt-image-2`) |
+| `LOCALPRINT_OPENROUTER_API_KEY` | [OpenRouter](https://openrouter.ai) API key; enables [Upscaling](#upscaling) and [Generating images](#generating-images) |
 
 Optional development switches, normally left unset:
 
@@ -286,8 +285,11 @@ within what the image model can produce (edges in multiples of 16 px, at
 most 3840 px and about 8.3 megapixels). Pictures more than 3:1 wide or tall
 get the note but no button, since the model cannot draw them.
 
-Pressing the button sends the image to OpenAI's image edit endpoint
-(`gpt-image-2` by default), asking for a faithful redraw at that size. It
+Pressing the button sends the image through OpenRouter to
+`openai/gpt-image-2` at high quality, asking for a faithful redraw at that
+size (`MODEL` in `upscale.py`). High quality at that size is the expensive part:
+about $0.44 for an 832×1248 → 2336×3520 upscale in testing, against $0.02 at
+low quality. It
 usually takes about a minute; Print is disabled meanwhile. The result
 replaces the chosen file as `<name>-upscaled.jpg`, so you can check the
 preview before printing it — upscaling never prints anything on its own.
@@ -295,18 +297,19 @@ preview before printing it — upscaling never prints anything on its own.
 To enable it, add your key to `localprint.conf`:
 
 ```
-LOCALPRINT_OPENAI_API_KEY=sk-...
+LOCALPRINT_OPENROUTER_API_KEY=sk-or-...
 ```
 
 Without a key the button never appears. The server needs internet access to
-`api.openai.com` for this feature only, and each upscale is billed to the
-key's OpenAI account.
+`openrouter.ai` for this feature only, and each upscale is billed to the
+key's OpenRouter account.
 
 ## Generating images
 
 With the same key, Image mode offers **Generate from text**. Tapping it
 opens a box to describe the picture, a **Style** preset and a choice of
-portrait or landscape; **Generate** asks OpenAI's image model to draw it.
+portrait or landscape, and a **Model**; **Generate** sends it through
+OpenRouter.
 
 Describe only *what* is in the picture; the preset adds instructions for
 *how* it looks before the request is sent:
@@ -315,6 +318,7 @@ Describe only *what* is in the picture; the preset adds instructions for
 | --- | --- |
 | No style | Nothing — the description is sent as typed |
 | Line art (for colouring) | Black outlines on a pure white background, closed shapes with room to colour in, no shading, grey or filled areas — a printable colouring page |
+| Comic (line art) | A comic page of 3–6 panels telling the story you describe, with the same characters throughout, speech bubbles and short captions in the story's language — all in colouring-page line art |
 | Photo | A realistic photograph |
 | Watercolour | A watercolour painting on textured paper |
 | Cartoon | A bright cartoon with flat colours |
@@ -322,21 +326,47 @@ Describe only *what* is in the picture; the preset adds instructions for
 The presets live in `STYLE_PRESETS` in `app.py`. The browser only sends the
 preset's key, so the instructions are always the ones defined there.
 
-The image is drawn in A4's proportions at 1024×1440 with OpenAI's `low`
-quality, which keeps each image to roughly 150 output tokens — about half a
-cent — and takes 10–20 seconds. Print is disabled meanwhile. That is about
-120 dpi on A4: fine for most pictures, and the [Upscale](#upscaling) button
-appears so a keeper can be redrawn sharper (upscaling runs at high quality
-and costs considerably more).
+The **Model** drop-down offers, in two groups:
 
+| Group | Model | Size | Cost per image |
+| --- | --- | --- | --- |
+| Permissive | `x-ai/grok-imagine-image-2.0` (default) — fewer limits | 832×1248 (1K, 2:3) | $0.04 |
+| Other | `openai/gpt-image-2.6-sunburst` — detailed | 1024×1440 | ~$0.02 |
+
+Both run at `low` quality, which looks barely different on paper and costs
+far less, and take 10–20 seconds; Print is disabled meanwhile. Grok cannot
+draw A4's 1:√2 shape, so it uses 2:3, which fills 94% of the page — the same
+as 3:4. The list, with each model's size settings, is `GENERATE_MODELS` in
+`app.py`. At about 100–120 dpi on A4 the result suits most pictures, and the
+[Upscale](#upscaling) button appears so a keeper can be redrawn sharper.
 The result becomes the chosen image, `generated-<description>.jpg`, and is
 shown full width so you can check it first. Nothing prints until you press
 **Print**; if it is not right, edit the description and press **Generate
 again**. Choosing a file of your own, or switching to PDF, abandons a
 generation still in progress.
 
-OpenAI may refuse a description that breaks its usage policies; the reason
-it gives is shown as the error.
+Under the button, **Balance: $8.80 left** shows what can still be spent: the
+lower of the OpenRouter account's remaining credit and the key's own
+spending limit, since requests stop when either runs out. It refreshes after
+every generate, modify or upscale, turns red below $0.50, and is simply
+hidden if OpenRouter cannot be asked. Anyone on the LAN can see it.
+### Modifying an image
+
+Once an image is chosen — uploaded, generated or upscaled — the panel turns
+into **Modify via text**. Describe the changes ("give the fox a woolly hat",
+"make it night time") and **Modify** sends the picture and the description
+to the chosen model together. The result keeps everything you did not
+mention, and the original's orientation, so the Portrait/Landscape choice is
+hidden. It replaces the chosen image as `<name>-modified.jpg`; modify it
+again to keep refining, or remove it (×) to go back to generating from
+scratch.
+
+A style applies here too: Line art redraws a photo as a colouring page, and
+Comic tells your story with the picture's characters and setting. Sending
+the image adds a little to the cost (about $0.01 more with Grok).
+A model may refuse a description that breaks its content policy; the reason
+it gives is shown as the error. Grok, in the **Permissive** group, refuses
+far less than the others.
 
 ## When nothing prints
 
@@ -406,7 +436,7 @@ python -m pytest -m "not e2e"     # backend only, no browser needed (<1s)
 - `tests/test_config.py` — the config loader, including its refusal to
   invent defaults.
 - `tests/test_upscale.py` — when an upscale is offered and to what size,
-  reading image sizes, and the OpenAI request, with the API stubbed out.
+  reading image sizes, and the image API request, with the API stubbed out.
 - `tests/test_generate.py` — generating from a description: the request,
   sizes and validation, with the API stubbed out.
 - `tests/test_ui.py` — Playwright browser tests for the parts that only
@@ -414,10 +444,10 @@ python -m pytest -m "not e2e"     # backend only, no browser needed (<1s)
   from text, the large preview, mobile layout, dark mode and the
   no-JavaScript fallback.
 
-No test ever contacts a real printer, nor OpenAI unless you opt in:
+No test ever contacts a real printer, nor OpenRouter unless you opt in:
 
 ```bash
-LOCALPRINT_TEST_OPENAI_API_KEY=sk-... python -m pytest -m openai
+LOCALPRINT_TEST_OPENROUTER_API_KEY=sk-or-... python -m pytest -m live_api
 ```
 
 ## How it works
@@ -432,7 +462,7 @@ local-print/
 ├── app.py                 # Flask app: routes and request validation
 ├── printing.py            # Builds and runs the lp command
 ├── upscale.py             # Low-resolution check and upscaling
-├── openai_images.py       # OpenAI image API: edit and generate
+├── openrouter_images.py   # OpenRouter image API: generate and edit
 ├── config.py              # Strict loader for localprint.conf
 ├── localprint.conf.example# Configuration template
 ├── templates/index.html
@@ -456,8 +486,8 @@ anything outside the configured private range.
 Do not expose it to the internet. If you need remote access, put it behind
 a VPN.
 
-With the OpenAI features enabled, anyone on the LAN can spend the configured
-key's credit. Images and descriptions are sent to OpenAI only when someone
+With the AI features enabled, anyone on the LAN can spend the configured
+key's credit. Images and descriptions are sent to OpenRouter only when someone
 presses **Upscale** or **Generate**.
 
 ## Third-party
