@@ -222,6 +222,86 @@ def reset_option_cache():
 
 
 # --------------------------------------------------------------------------
+# Colour or black & white
+# --------------------------------------------------------------------------
+
+COLOR_MODES = ("color", "grayscale")
+
+# The labels CHOICE_LABELS gives a ColorModel choice, per mode.
+COLOR_MODE_LABELS = {"color": "Colour", "grayscale": "Black & white"}
+
+# The standard IPP attribute. Driverless queues honour it directly and CUPS
+# maps it onto a PPD's ColorModel, so it is the fallback whenever the
+# printer's own ColorModel choices cannot be matched or read.
+COLOR_MODE_KEYWORD = "print-color-mode"
+COLOR_MODE_VALUES = {"color": "color", "grayscale": "monochrome"}
+
+
+def color_mode_options(mode):
+    """The `lp` options that print in `mode` ("color" or "grayscale")."""
+    if mode not in COLOR_MODES:
+        raise ValueError(
+            "Colour mode must be one of: " + ", ".join(COLOR_MODES) + "."
+        )
+
+    wanted = COLOR_MODE_LABELS[mode]
+    for option in discover_options():
+        if option["keyword"] != "ColorModel":
+            continue
+        for choice in option["choices"]:
+            if choice["label"] == wanted:
+                return {"ColorModel": choice["value"]}
+
+    return {COLOR_MODE_KEYWORD: COLOR_MODE_VALUES[mode]}
+
+
+# --------------------------------------------------------------------------
+# Page selections
+# --------------------------------------------------------------------------
+
+PAGE_RANGE_PATTERN = re.compile(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*")
+DIGITS_SPLIT_BY_SPACE = re.compile(r"\d\s+\d")
+
+
+def validate_page_range(value):
+    """Accept expressions such as 1, 1-5, 1,3,7 or 1-3,5,8-10."""
+    if not value:
+        return None
+
+    value = value.strip()
+    if not value:
+        return None
+
+    # Whitespace around separators is fine, but "1 3" must not silently
+    # collapse into page 13.
+    if DIGITS_SPLIT_BY_SPACE.search(value):
+        raise ValueError(
+            "Separate page numbers with commas, e.g. 1,3 or 1-3."
+        )
+
+    value = re.sub(r"\s+", "", value)
+    if not PAGE_RANGE_PATTERN.fullmatch(value):
+        raise ValueError(
+            "Invalid page selection. Use e.g. 1, 1-3, or 1,3,5-7."
+        )
+
+    for part in value.split(","):
+        if "-" in part:
+            start, end = map(int, part.split("-", 1))
+            if start < 1 or end < 1 or start > end:
+                raise ValueError(f"Invalid page range: {part}")
+        elif int(part) < 1:
+            raise ValueError("Page numbers must start at 1.")
+
+    return value
+
+
+def last_page(pages):
+    """The highest page a validated selection refers to."""
+    return max(int(number) for number in re.split(r"[,-]", pages))
+
+
+# --------------------------------------------------------------------------
 # Printing
 # --------------------------------------------------------------------------
 
@@ -235,6 +315,11 @@ def build_command(filename, copies, duplex, pages=None, options=None):
         value = (options or {}).get(keyword)
         if value:
             command += ["-o", f"{keyword}={value}"]
+
+    # Only ever set from COLOR_MODE_VALUES, never from the client.
+    color_mode = (options or {}).get(COLOR_MODE_KEYWORD)
+    if color_mode:
+        command += ["-o", f"{COLOR_MODE_KEYWORD}={color_mode}"]
 
     # After the discovered options, so the form's own toggle wins if a
     # printer ever reports duplex under a keyword we surface.

@@ -48,6 +48,10 @@ account.
   redraws it through an AI image model. See [Upscaling](#upscaling).
 - **Generate from text** (optional) — describe a picture, preview what an
   AI image model draws, then print it. See [Generating images](#generating-images).
+- **MCP endpoint for AI assistants** — Claude, Copilot, OpenClaw and other
+  MCP clients on the LAN can count a PDF's pages, print PDFs (choosing
+  pages) and images in colour or grayscale, and generate, modify or upscale
+  images. See [MCP endpoint](#mcp-endpoint).
 - **Large image preview** — the chosen image is shown full width before
   printing.
 - **Works offline** — no CDNs. `pdf.js` is vendored, so the LAN needs no
@@ -58,7 +62,7 @@ account.
 
 - A Linux host with **CUPS** configured and a working printer (`lp` must be
   able to reach it).
-- **Python 3.9+**.
+- **Python 3.10+**.
 - Clients on the same LAN.
 
 ## Quick start
@@ -208,13 +212,14 @@ Optional settings, which turn a feature on when present:
 | Setting | Purpose |
 | --- | --- |
 | `LOCALPRINT_OPENROUTER_API_KEY` | [OpenRouter](https://openrouter.ai) API key; enables [Upscaling](#upscaling) and [Generating images](#generating-images) |
+| `LOCALPRINT_MCP_HOSTS` | Extra comma-separated host names MCP clients use to reach the server (see [MCP endpoint](#mcp-endpoint)) |
 
 Optional development switches, normally left unset:
 
 | Setting | Purpose |
 | --- | --- |
 | `LOCALPRINT_FAKE_PRINTER` | `1` stubs the printer and allows binding localhost |
-| `LOCALPRINT_DEBUG` | `1` enables the Flask reloader |
+| `LOCALPRINT_DEBUG` | `1` turns on debug logging and Flask's debug mode |
 | `LOCALPRINT_CONFIG` | Path to an alternative config file |
 
 Accepted file types are a property of the printing pipeline rather than a
@@ -323,8 +328,9 @@ Describe only *what* is in the picture; the preset adds instructions for
 | Watercolour | A watercolour painting on textured paper |
 | Cartoon | A bright cartoon with flat colours |
 
-The presets live in `STYLE_PRESETS` in `app.py`. The browser only sends the
-preset's key, so the instructions are always the ones defined there.
+The presets live in `STYLE_PRESETS` in `generation.py`. The browser only
+sends the preset's key, so the instructions are always the ones defined
+there.
 
 The **Model** drop-down offers, in two groups:
 
@@ -367,6 +373,62 @@ the image adds a little to the cost (about $0.01 more with Grok).
 A model may refuse a description that breaks its content policy; the reason
 it gives is shown as the error. Grok, in the **Permissive** group, refuses
 far less than the others.
+
+## MCP endpoint
+
+The same server speaks the [Model Context Protocol](https://modelcontextprotocol.io)
+at `/mcp`, so an AI assistant on the LAN can print for you. Point any MCP
+client that supports Streamable HTTP at:
+
+```
+http://<lan-ip>:<port>/mcp
+```
+
+The service log prints the exact URL at startup (`MCP endpoint: ...`).
+Some clients:
+
+| Client | Setup |
+| --- | --- |
+| OpenClaw | `openclaw mcp add localprint --url http://<lan-ip>:<port>/mcp --transport streamable-http` (always pass the transport; it defaults to SSE) |
+| Claude Code | `claude mcp add --transport http localprint http://<lan-ip>:<port>/mcp` |
+| VS Code (`.vscode/mcp.json`) | `{"servers": {"localprint": {"type": "http", "url": "http://<lan-ip>:<port>/mcp"}}}` |
+| Claude Desktop | Custom connectors connect from Anthropic's cloud and cannot reach a LAN, so bridge locally: `{"mcpServers": {"localprint": {"command": "npx", "args": ["mcp-remote", "http://<lan-ip>:<port>/mcp", "--allow-http"]}}}` |
+
+| Tool | Does |
+| --- | --- |
+| `analyze_pdf` | Reports a PDF's page count, plus its title and author when set |
+| `print_pdf` | Prints a PDF; `pages` (e.g. `1-3,5`), `color_mode`, `copies`, `duplex` |
+| `print_image` | Prints a JPEG or PNG; `color_mode`, `copies` |
+| `generate_image` | Draws a page-shaped image from `prompt`, `style`, `orientation` and `model` |
+| `modify_image` | Redraws an `image` as a `prompt` describes, optionally in a `style`, keeping its orientation |
+| `upscale_image` | Redraws a low-resolution `image` at about 300 dpi for A4 |
+
+- **Files are passed as base64** in the tool arguments (a `data:` URL works
+  too), within the same upload limit as the form. The three image tools
+  return the picture as MCP image content, which `print_image` can print.
+- **`color_mode`** is `color` (default) or `grayscale`. It selects the
+  printer's own `ColorModel` choice when CUPS reports one, and otherwise
+  sends the standard `print-color-mode` attribute.
+- `print_pdf` checks the page selection against the document, so asking
+  for page 9 of a 7-page PDF is an error rather than a blank job.
+- The image tools appear only when `LOCALPRINT_OPENROUTER_API_KEY` is set,
+  and offer exactly the form's models and styles — `line-art` for a
+  colouring page, `comic` to tell a story across panels. Each call is
+  billed to that OpenRouter key.
+
+The endpoint is built on the official [MCP Python
+SDK](https://github.com/modelcontextprotocol/python-sdk). It is stateless,
+answers with plain JSON, and serves both current clients (protocol
+`2026-07-28`) and older ones that open with `initialize`. uvicorn serves it
+and the web UI together on the configured port.
+
+Requests must address the server by one of its own names — its LAN
+address, its hostname, `<hostname>.local` or `localhost` — which stops a
+web page from reaching it through DNS rebinding. If your clients use
+another name, such as `printserver.lan`, add it to `LOCALPRINT_MCP_HOSTS`.
+
+Generating or upscaling can take a minute or more; raise the client's tool
+timeout if it gives up first.
 
 ## When nothing prints
 
@@ -439,6 +501,9 @@ python -m pytest -m "not e2e"     # backend only, no browser needed (<1s)
   reading image sizes, and the image API request, with the API stubbed out.
 - `tests/test_generate.py` — generating from a description: the request,
   sizes and validation, with the API stubbed out.
+- `tests/test_mcp.py` — the MCP endpoint served beside the web UI, both
+  protocol eras, host and origin checks, and every tool, with the printer
+  and the image API stubbed out.
 - `tests/test_ui.py` — Playwright browser tests for the parts that only
   exist in JavaScript: the page picker, drag and drop, upscaling, generating
   from text, the large preview, mobile layout, dark mode and the
@@ -461,6 +526,9 @@ touches the filesystem.
 local-print/
 ├── app.py                 # Flask app: routes and request validation
 ├── printing.py            # Builds and runs the lp command
+├── mcp_server.py          # MCP endpoint (/mcp, MCP SDK) + serving Flask
+├── documents.py           # Reads a PDF's page count (pypdf)
+├── generation.py          # Image generation and modification
 ├── upscale.py             # Low-resolution check and upscaling
 ├── openrouter_images.py   # OpenRouter image API: generate and edit
 ├── config.py              # Strict loader for localprint.conf
@@ -488,7 +556,11 @@ a VPN.
 
 With the AI features enabled, anyone on the LAN can spend the configured
 key's credit. Images and descriptions are sent to OpenRouter only when someone
-presses **Upscale** or **Generate**.
+presses **Upscale** or **Generate**, or an MCP client calls an image tool.
+
+The MCP endpoint has the same reach as the form: anything on the LAN can
+print through it, and an AI assistant connected to it can print without
+asking unless the client confirms tool calls.
 
 ## Third-party
 

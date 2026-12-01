@@ -46,6 +46,16 @@ LOCALPRINT_MAX_COPIES=20
 # LOCALPRINT_OPENROUTER_API_KEY=sk-or-...
 
 
+# --- MCP endpoint (optional) ------------------------------------------
+#
+# AI assistants reach the server at http://<lan-ip>:<port>/mcp. To block
+# DNS rebinding it only answers requests addressed by one of its own names:
+# the LAN address, its hostname, <hostname>.local and localhost. List any
+# other names clients use, comma-separated.
+#
+# LOCALPRINT_MCP_HOSTS=printserver.lan
+
+
 # --- Deployment (used by deploy.ps1, ignored by the app) --------------
 
 # Where `deploy.ps1` uploads the application.

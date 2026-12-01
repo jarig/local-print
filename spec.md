@@ -161,6 +161,74 @@ which is sufficient over the local socket without a password. `sudo` is
 deliberately not used — the systemd unit sets `NoNewPrivileges`, so the
 service cannot escalate even if asked to.
 
+### 3.7 MCP endpoint
+
+The server also exposes the Model Context Protocol at `POST /mcp`, so AI
+assistants on the LAN can use the printer. It is built on the official MCP
+Python SDK (`mcp`), in `mcp_server.py`.
+
+**Serving.** The SDK's Streamable HTTP transport is an ASGI (Starlette)
+app, while the web UI is a Flask (WSGI) app. The SDK app is the front door:
+it answers `/mcp` and mounts Flask, through `a2wsgi`, for every other path.
+uvicorn serves the combination on the one configured address and port, in
+place of Flask's development server. The web UI behaves exactly as before.
+
+**Transport.** Stateless (`stateless_http`), every response a single JSON
+body (`json_response`): no sessions and no SSE. The SDK serves both
+protocol eras on the one endpoint — current clients (`2026-07-28`, no
+handshake, per-request `_meta`) and older ones that open with `initialize`
+(`2025-03-26` to `2025-11-25`) — including the header validation,
+version negotiation and cache hints each era requires.
+
+**DNS rebinding.** The SDK's transport security checks both headers. `Host`
+must name the server by one of its own names — the bind address,
+`localhost`/`127.0.0.1`, the machine's hostname, `<hostname>.local`, its
+FQDN, or a name listed in the optional `LOCALPRINT_MCP_HOSTS` — else 421.
+`Origin`, when present, must be `http://` one of those names, else 403. A
+rebinding page reaches the server under the attacker's host name, so both
+checks refuse it. Bodies over a third more than `MAX_UPLOAD_MB` plus 1 MB
+are refused with 413 before they are read.
+**Tools.**
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `analyze_pdf` | `pdf` | Page count, title, author, encrypted — as text and `structuredContent` |
+| `print_pdf` | `pdf`, `pages`, `color_mode`, `copies`, `duplex` | The `lp` confirmation and a summary |
+| `print_image` | `image`, `color_mode`, `copies` | The `lp` confirmation and a summary |
+| `generate_image` | `prompt`, `style`, `orientation`, `model` | Image content (JPEG or PNG, as the model returns) |
+| `modify_image` | `image`, `prompt`, `style`, `model` | Image content |
+| `upscale_image` | `image` | Image content |
+
+- Files are base64 strings (a `data:` URL is accepted), limited to
+  `MAX_UPLOAD_MB` once decoded; the request body may be a third larger plus
+  1 MB of envelope. File types are judged by content, not by any name.
+- The page count is read on the server with `pypdf` (`documents.py`) — the
+  only place the server reads a PDF. A selection reaching past the last
+  page is rejected rather than sent to `lp`.
+- `color_mode` is `color` (default) or `grayscale`. It maps onto the
+  discovered `ColorModel` choice labelled *Colour* or *Black & white*
+  (§3.3); when the printer reports none, `-o print-color-mode=color|monochrome`
+  is sent instead, which driverless queues honour and CUPS maps onto a PPD.
+  `print-color-mode` is emitted after the discovered options and before
+  `sides`, and only ever with one of those two values.
+- `copies` obeys `MIN_COPIES`–`MAX_COPIES`, as in the form.
+- The three image tools exist only when an OpenRouter key is configured,
+  and share `generation.py` with the form: the same models and their size
+  settings, style presets (including `comic`, whose prompt is a story),
+  prompt limit and validation messages. `modify_image` draws portrait or
+  landscape to match the picture as displayed (EXIF rotation applied).
+  `upscale_image` applies the same rules as the form's Upscale button: an
+  image already at 150 dpi or more on A4 is refused.
+- Argument schemas come from the tool functions' type hints, so the SDK
+  validates types, enums and the copies range before a tool runs.
+- Bad arguments, printer failures and image API failures are raised as the
+  SDK's `ToolError`, becoming results with `isError: true` that the model
+  can read and correct. Any other exception is reported without its
+  details. An unknown tool is a JSON-RPC error.
+
+Printing follows §3.4 exactly: the decoded file goes to a temporary file
+that is deleted in a `finally` block.
+
 ---
 
 ## 4. Web UI requirements
@@ -300,7 +368,13 @@ printing pipeline can handle, not a per-site preference.
 local-print/
 ├── app.py                 # Flask app: routes, validation, CUPS invocation
 ├── printing.py            # Printer abstraction: discovers options, runs lp,
-│                          # reads and clears the queue
+│                          # reads and clears the queue, page ranges,
+│                          # colour modes
+├── mcp_server.py          # MCP endpoint (§3.7) on the MCP SDK; serves
+│                          # the Flask app beside it
+├── documents.py           # PDF page count, read with pypdf
+├── generation.py          # Image generation and modification: models,
+│                          # styles, prompt limits
 ├── upscale.py             # Low-resolution check and upscaling
 ├── openrouter_images.py   # OpenRouter image API: generate and edit
 ├── config.py              # Strict loader for localprint.conf; no defaults
@@ -314,7 +388,7 @@ local-print/
 │   └── vendor/            # Vendored pdf.js (offline page thumbnails)
 │       ├── pdf.min.js
 │       └── pdf.worker.min.js
-├── requirements.txt       # Flask pin
+├── requirements.txt       # Flask, pypdf, mcp, uvicorn, starlette, a2wsgi pins
 ├── start.sh               # Launcher (venv/bin/python3 app.py)
 ├── install.sh             # Installs the systemd service (runs on the NAS)
 └── deploy.ps1             # Uploads the above to the configured host
@@ -334,6 +408,7 @@ Development-only files that are **not** deployed:
     ├── test_routes.py     # HTTP behaviour of the upload endpoint
     ├── test_upscale.py    # Upscale planning, image sizes, the image API call
     ├── test_generate.py   # Generating an image from a description
+    ├── test_mcp.py        # MCP over HTTP beside the web UI, and every tool
     └── test_ui.py         # Browser tests driven through Playwright
 ```
 
@@ -405,14 +480,16 @@ them a "select none" regression would silently print the whole document.
    verifies the SSH connection.
 2. Creates `templates/` and `static/` under the deploy path if missing.
 3. Copies `app.py`, `printing.py`, `upscale.py`, `openrouter_images.py`,
-   `config.py`,
+   `generation.py`, `documents.py`, `mcp_server.py`, `config.py`,
    `localprint.conf`,
    `localprint.conf.example`, `requirements.txt`, `start.sh`, `install.sh`,
    `templates/*`, `static/*` via `scp`. Vendored third-party bundles under
    `static/vendor/` are copied byte for byte, while the project's own text
    files are normalised to LF.
 4. Normalises line endings to LF and makes `start.sh`, `install.sh` and
-   `app.py` executable.
+   `app.py` executable, installs `requirements.txt` into the server's
+   virtualenv (so a release that adds a dependency still starts), and
+   verifies the app imports.
 5. Optionally restarts the service. If the systemd unit is installed,
    `-Restart` restarts *that*; otherwise it falls back to starting a detached
    process directly, so the two never fight over the port.
@@ -504,3 +581,15 @@ sudo systemctl restart localprint
     enabled and accepting, so the next job prints; the panel then hides
     itself. It works without JavaScript.
 20. A queue that cannot be read at all raises no alarm.
+21. An MCP client pointed at `http://<lan-ip>:<port>/mcp` — whether it
+    speaks protocol `2026-07-28` or opens with `initialize` — lists the
+    tools and can call them.
+22. `analyze_pdf` reports the right page count; `print_pdf` with
+    `pages: "2-4"` and `color_mode: "grayscale"` queues those pages with
+    `-o ColorModel=Gray`, and a page beyond the end is refused.
+23. `print_image` prints a JPEG or PNG, in colour or grayscale.
+24. With an OpenRouter key, `generate_image`, `modify_image` and
+    `upscale_image` return an image that `print_image` accepts; without one
+    they are not listed.
+25. A browser page on another origin, or a request addressed to an unknown
+    host name, is refused by `/mcp`.

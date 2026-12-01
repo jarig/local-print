@@ -138,6 +138,15 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 # images and generating images from text. Without a key neither is offered.
 OPENROUTER_API_KEY = _optional("LOCALPRINT_OPENROUTER_API_KEY")
 
+# Optional: extra host names MCP clients use to reach the server, such as a
+# router-assigned "printserver.lan". The bind address, the machine's own
+# names and localhost are always accepted.
+MCP_HOSTS = [
+    name.strip()
+    for name in _optional("LOCALPRINT_MCP_HOSTS").split(",")
+    if name.strip()
+]
+
 # Development switches, normally left unset.
 FAKE_PRINTER = _flag("LOCALPRINT_FAKE_PRINTER")
 DEBUG = _flag("LOCALPRINT_DEBUG")
